@@ -532,14 +532,16 @@ async def stream_chunked_range(
     if "blocks" in chunk_info and "stored_blocks" in chunk_info:
         # Content-addressed storage - reconstruct from blocks
         blocks = chunk_info["blocks"]
-        stored_blocks = chunk_info["stored_blocks"]
         is_convergent = chunk_info.get("convergent_encryption", False)
         from ..services import convergent_crypto
 
         conv_version = convergent_crypto.key_version(chunk_info)
 
-        # Create a map of block hashes to stored paths
-        block_map = {b["hash"]: b for b in stored_blocks}
+        from ..services.cas_layout import resolve_stored_block, stored_block_map
+
+        # Map of block hashes to stored paths (blocks reused from earlier
+        # uploads are absent and resolved from the CAS layout).
+        block_map = stored_block_map(chunk_info)
 
         current_pos = 0
 
@@ -557,10 +559,7 @@ async def stream_chunked_range(
                 break
 
             # Get the stored block path
-            stored_block = block_map.get(block_hash)
-            if not stored_block:
-                raise HTTPException(status_code=500, detail=f"Block {block_hash[:8]} not found")
-
+            stored_block = resolve_stored_block(block_map, block_hash)
             block_path = stored_block["path"]
 
             if not os.path.exists(block_path):

@@ -23,6 +23,7 @@ from sqlalchemy import select, update
 from app.config import settings
 from app.database import async_session
 from app.models.database import Object
+from app.services.cas_layout import resolve_stored_block, stored_block_map
 from app.services.encryption import encryption_service
 from app.services.scan_streaming import iter_decrypted_chunks
 from app.services.virus_scanner import VirusScanResult, get_virus_scanner
@@ -46,9 +47,8 @@ RESCANNABLE_REASON_PATTERNS = (
 
 
 def _needs_decompress(file_obj: Object) -> bool:
-    return (
-        isinstance(file_obj.file_metadata, dict)
-        and bool(file_obj.file_metadata.get("compressed"))
+    return isinstance(file_obj.file_metadata, dict) and bool(
+        file_obj.file_metadata.get("compressed")
     )
 
 
@@ -66,8 +66,7 @@ async def _iter_cas_blocks(file_obj):
 
     chunk_info = file_obj.chunk_info or {}
     blocks = chunk_info.get("blocks") or []
-    stored_blocks = chunk_info.get("stored_blocks") or []
-    if not blocks or not stored_blocks:
+    if not blocks:
         raise ValueError(f"CAS file {file_obj.id} missing blocks/stored_blocks")
     if not chunk_info.get("convergent_encryption", False):
         raise ValueError(
@@ -76,14 +75,12 @@ async def _iter_cas_blocks(file_obj):
 
     user_id = str(file_obj.user_id)
     key_version = convergent_crypto.key_version(chunk_info)
-    block_map = {b["hash"]: b for b in stored_blocks}
+    block_map = stored_block_map(chunk_info)
 
     for block in blocks:
         block_hash = block["hash"]
         block_size = block["size"]
-        stored = block_map.get(block_hash)
-        if not stored:
-            raise FileNotFoundError(f"Block {block_hash[:8]} not in stored_blocks")
+        stored = resolve_stored_block(block_map, block_hash)
         block_path = stored["path"]
         if not os.path.exists(block_path):
             raise FileNotFoundError(f"Block file missing: {block_path}")
@@ -98,20 +95,14 @@ async def _iter_cas_blocks(file_obj):
         was_compressed = stored.get("was_compressed", False)
         if was_compressed:
             plaintext = decompressor.decompress(plaintext, max_output_size=64 * 1024 * 1024)
-        elif (
-            len(plaintext) >= 4
-            and plaintext[:4] == _ZSTD_MAGIC
-            and len(plaintext) != block_size
-        ):
+        elif len(plaintext) >= 4 and plaintext[:4] == _ZSTD_MAGIC and len(plaintext) != block_size:
             # Safety net: was_compressed flag can lie on older CAS blocks (Fix 21).
             plaintext = decompressor.decompress(plaintext, max_output_size=64 * 1024 * 1024)
 
         yield plaintext
 
 
-async def _scan_one(
-    file_obj: Object, scanner, file_key: bytes
-) -> Optional[VirusScanResult]:
+async def _scan_one(file_obj: Object, scanner, file_key: bytes) -> Optional[VirusScanResult]:
     """Dispatch to the right scan path. Returns None if storage_type unsupported."""
     storage_type = file_obj.storage_type
 
@@ -126,7 +117,8 @@ async def _scan_one(
         if not file_obj.object_path or not os.path.exists(file_obj.object_path):
             logger.warning(
                 "single-storage file %s missing object_path %s; cannot rescan",
-                file_obj.id, file_obj.object_path,
+                file_obj.id,
+                file_obj.object_path,
             )
             return None
         with open(file_obj.object_path, "rb") as f:
@@ -166,6 +158,7 @@ async def main() -> int:
     async with async_session() as db:
         # Build OR of ILIKE patterns rather than relying on PG-specific operators.
         from sqlalchemy import or_
+
         rescan_filter = or_(
             *(Object.quarantine_reason.ilike(p) for p in RESCANNABLE_REASON_PATTERNS)
         )
@@ -188,7 +181,8 @@ async def main() -> int:
         ):
             logger.info(
                 "skipping %s — exceeds MAX_INSTREAM_BYTES (%d)",
-                label, settings.MAX_INSTREAM_BYTES,
+                label,
+                settings.MAX_INSTREAM_BYTES,
             )
             skipped_too_large += 1
             continue
@@ -228,13 +222,15 @@ async def main() -> int:
         elif result.scan_status == VirusScanResult.STATUS_INFECTED:
             logger.warning(
                 "INFECTED %s — virus_name=%s; leaving quarantined",
-                label, result.virus_name,
+                label,
+                result.virus_name,
             )
             still_quarantined += 1
         else:
             logger.warning(
                 "BYPASSED %s — scanner could not produce a verdict (error=%s); leaving quarantined",
-                label, result.error,
+                label,
+                result.error,
             )
             still_quarantined += 1
 

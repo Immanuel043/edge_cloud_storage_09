@@ -23,6 +23,7 @@ from typing import Optional, Tuple
 import aiofiles
 
 from ..utils.executors import run_in_heavy_pool
+from .cas_layout import resolve_stored_block, stored_block_map
 from .video_optimizer import video_optimizer
 
 logger = logging.getLogger(__name__)
@@ -314,12 +315,11 @@ async def _fetch_from_cas(
         Total bytes written.
     """
     blocks = chunk_info["blocks"]
-    stored_blocks = chunk_info["stored_blocks"]
     is_convergent = chunk_info.get("convergent_encryption", False)
     key_version = int(chunk_info.get("convergent_key_version", 1) or 1)
     user_id = str(file_obj.user_id)
 
-    block_map = {b["hash"]: b for b in stored_blocks}
+    block_map = stored_block_map(chunk_info)
     current_pos = 0
     total_written = 0
 
@@ -336,9 +336,7 @@ async def _fetch_from_cas(
             if current_pos > end_byte:
                 break
 
-            stored_block = block_map.get(block_hash)
-            if not stored_block:
-                raise ValueError(f"Block {block_hash[:8]} not found in stored_blocks")
+            stored_block = resolve_stored_block(block_map, block_hash)
 
             decrypted_block = await _read_and_decrypt_cas_block(
                 stored_block, block_hash, user_id, is_convergent, key_version
@@ -423,11 +421,10 @@ async def _fetch_cas_probe(
     Raises FileNotFoundError if a block file is missing on disk.
     """
     blocks = chunk_info["blocks"]
-    stored_blocks = chunk_info["stored_blocks"]
     is_convergent = chunk_info.get("convergent_encryption", False)
     key_version = int(chunk_info.get("convergent_key_version", 1) or 1)
     user_id = str(file_obj.user_id)
-    block_map = {b["hash"]: b for b in stored_blocks}
+    block_map = stored_block_map(chunk_info)
 
     # Pre-compute cumulative file offsets for each block
     file_offsets: list[int] = []
@@ -442,13 +439,7 @@ async def _fetch_cas_probe(
 
     for idx in probe_indices:
         block = blocks[idx]
-        stored = block_map.get(block["hash"])
-        if not stored:
-            logger.warning(
-                f"CAS probe: block {idx} hash {block['hash'][:8]} not in stored_blocks, skipping"
-            )
-            continue
-
+        stored = resolve_stored_block(block_map, block["hash"])
         decrypted = await _read_and_decrypt_cas_block(
             stored, block["hash"], user_id, is_convergent, key_version
         )

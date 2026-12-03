@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..models.database import ContentBlock, Object, User
-from ..services import convergent_crypto
+from ..services import cas_layout, convergent_crypto
 from ..services.dedup_db_batch import batch_writer
 from ..services.encryption import encryption_service
 from ..utils.executors import run_in_heavy_pool
@@ -105,6 +105,22 @@ def _classify_blocks(
         deduplicated_size,
         saved_size,
     )
+
+
+def _mark_compression(cas_path: str, compressed: bool) -> None:
+    """Keep the ``.zst`` sidecar in sync with how the block was just written.
+
+    The sidecar tells later uploads that reuse the block whether to decompress.
+    A stale sidecar (block rewritten uncompressed after GC) would corrupt reads.
+    """
+    marker = cas_path + cas_layout.ZST_SIDECAR
+    try:
+        if compressed:
+            open(marker, "wb").close()
+        elif os.path.exists(marker):
+            os.remove(marker)
+    except OSError:
+        pass
 
 
 def _keyed_addresses(user_id: str, content_hashes: list) -> list:
@@ -582,11 +598,7 @@ class EnhancedDeduplicationService:
                         compressed,
                     )
                     # Persist compression flag as sidecar marker (Fix 21)
-                    if compressed:
-                        try:
-                            open(cas_path + ".zst", "wb").close()
-                        except OSError:
-                            pass
+                    _mark_compression(cas_path, compressed)
                     return {
                         "success": True,
                         "was_compressed": compressed,
@@ -633,6 +645,7 @@ class EnhancedDeduplicationService:
         )
         async with aiofiles.open(cas_path, "wb") as f:
             await f.write(block_to_store)
+        _mark_compression(cas_path, False)
 
         logger.debug("Block %s stored via Python (%d bytes)", block_hash[:12], len(block_to_store))
         return {"success": True, "was_compressed": False}
@@ -695,20 +708,16 @@ class EnhancedDeduplicationService:
                             }
                             # Persist compression flag as sidecar marker for
                             # future uploads that reuse this CAS block (Fix 21).
-                            if compressed:
-                                cas_p = next(
-                                    (
-                                        b["cas_path"]
-                                        for b in batch
-                                        if b["block_hash"] == r["block_hash"]
-                                    ),
-                                    None,
-                                )
-                                if cas_p:
-                                    try:
-                                        open(cas_p + ".zst", "wb").close()
-                                    except OSError:
-                                        pass
+                            cas_p = next(
+                                (
+                                    b["cas_path"]
+                                    for b in batch
+                                    if b["block_hash"] == r["block_hash"]
+                                ),
+                                None,
+                            )
+                            if cas_p:
+                                _mark_compression(cas_p, compressed)
                 except Exception as exc:
                     logger.warning("Batch dedup call failed, will retry individually: %s", exc)
 
@@ -763,12 +772,22 @@ class EnhancedDeduplicationService:
                 Object.storage_type == "content_addressed",
                 Object.is_deleted == False,
             )
-            if not self.enable_cross_user_dedup:
+            # Encrypted CAS blocks are keyed per user (v1 and v2), so another
+            # user's block list can never be decrypted by this user.
+            if encrypt or not self.enable_cross_user_dedup:
                 query = query.where(Object.user_id == user_id)
-            query = query.order_by(Object.created_at.asc())
+            query = query.order_by(Object.created_at.asc()).limit(20)
 
             result = await db.execute(query)
-            existing_file = result.scalars().first()
+            # Only reuse a block list written with the same encryption mode.
+            existing_file = next(
+                (
+                    f
+                    for f in result.scalars().all()
+                    if bool((f.chunk_info or {}).get("convergent_encryption")) == bool(encrypt)
+                ),
+                None,
+            )
 
             # Verify the match actually has mappings (safety check)
             if existing_file:
@@ -823,13 +842,15 @@ class EnhancedDeduplicationService:
 
                 # Create file_block_mappings for the new file (same blocks as existing)
                 await db.execute(
-                    sa_text("""
+                    sa_text(
+                        """
                     INSERT INTO file_block_mappings (id, file_id, block_id, block_offset, block_index)
                     SELECT gen_random_uuid(), :new_file_id, fbm.block_id, fbm.block_offset, fbm.block_index
                     FROM file_block_mappings fbm
                     WHERE fbm.file_id = :existing_file_id
                     ON CONFLICT (file_id, block_index) DO NOTHING
-                """),
+                """
+                    ),
                     {"new_file_id": str(result_file.id), "existing_file_id": str(existing_file.id)},
                 )
 
@@ -879,9 +900,7 @@ class EnhancedDeduplicationService:
                             "block_hash": blk.get("content_hash", blk["hash"]),
                             "address": blk["hash"],
                             "cas_path": cp,
-                            "convergent_key": convergent_crypto.block_key_v2(
-                                user_id, blk["hash"]
-                            ),
+                            "convergent_key": convergent_crypto.block_key_v2(user_id, blk["hash"]),
                         }
                     )
 
@@ -964,6 +983,26 @@ class EnhancedDeduplicationService:
                         "encrypted_size": encrypted_size,
                         "offset": blk["offset"],
                         "was_compressed": was_compressed,
+                    }
+                )
+
+            # Blocks reused from earlier uploads are not in new_blocks; record
+            # them too so readers find their path and compression flag.
+            recorded = {sb["hash"] for sb in stored_blocks}
+            for blk in dedup_result["blocks"]:
+                if blk["hash"] in recorded:
+                    continue
+                recorded.add(blk["hash"])
+                cp = self.get_content_address(blk["hash"])
+                stored_blocks.append(
+                    {
+                        "hash": blk["hash"],
+                        "path": cp,
+                        "size": blk["size"],
+                        "plaintext_size": blk["size"],
+                        "encrypted_size": None,
+                        "offset": blk["offset"],
+                        "was_compressed": cas_layout.is_compressed_on_disk(cp),
                     }
                 )
 
@@ -1091,12 +1130,14 @@ class EnhancedDeduplicationService:
                 ]
                 for dv in dup_values:
                     await db.execute(
-                        sa_text("""
+                        sa_text(
+                            """
                         INSERT INTO file_block_mappings (id, file_id, block_id, block_offset, block_index)
                         SELECT gen_random_uuid(), :file_id, cb.id, :block_offset, :block_index
                         FROM content_blocks cb WHERE cb.block_hash = :block_hash
                         ON CONFLICT (file_id, block_index) DO NOTHING
-                    """),
+                    """
+                        ),
                         dv,
                     )
 
@@ -1160,10 +1201,14 @@ class EnhancedDeduplicationService:
         block_stats = blocks_result.first()
 
         # Average mappings per block (effective reference count)
-        avg_refs_result = await db.execute(sa_text("""
+        avg_refs_result = await db.execute(
+            sa_text(
+                """
             SELECT COALESCE(AVG(cnt), 0) AS avg_references
             FROM (SELECT COUNT(*) AS cnt FROM file_block_mappings GROUP BY block_id) sub
-        """))
+        """
+            )
+        )
         avg_references = float(avg_refs_result.scalar() or 0)
 
         # Calculate metrics
@@ -1171,7 +1216,9 @@ class EnhancedDeduplicationService:
         dedup_ratio = (total_saved / total_logical_size * 100) if total_logical_size > 0 else 0
 
         # Get top duplicate blocks (by mapping count)
-        top_duplicates = await db.execute(sa_text("""
+        top_duplicates = await db.execute(
+            sa_text(
+                """
             SELECT cb.block_hash, cb.block_size, COUNT(fbm.id) AS count
             FROM content_blocks cb
             JOIN file_block_mappings fbm ON fbm.block_id = cb.id
@@ -1179,7 +1226,9 @@ class EnhancedDeduplicationService:
             HAVING COUNT(fbm.id) > 1
             ORDER BY COUNT(fbm.id) DESC
             LIMIT 10
-        """))
+        """
+            )
+        )
 
         return {
             "summary": {
@@ -1224,7 +1273,8 @@ class EnhancedDeduplicationService:
         while True:
             # Find a bounded batch of orphan blocks older than grace period.
             orphans = await db.execute(
-                sa_text("""
+                sa_text(
+                    """
                 SELECT cb.id, cb.block_hash
                 FROM content_blocks cb
                 LEFT JOIN file_block_mappings fbm ON fbm.block_id = cb.id
@@ -1232,7 +1282,8 @@ class EnhancedDeduplicationService:
                   AND cb.created_at < NOW() - make_interval(mins => :grace)
                 FOR UPDATE OF cb SKIP LOCKED
                 LIMIT :batch
-            """),
+            """
+                ),
                 {"grace": self.GC_GRACE_PERIOD_MINUTES, "batch": self.GC_BATCH_SIZE},
             )
             rows = orphans.fetchall()
@@ -1243,9 +1294,7 @@ class EnhancedDeduplicationService:
                 try:
                     # Re-verify no mappings created since the SELECT
                     recheck = await db.execute(
-                        sa_text(
-                            "SELECT 1 FROM file_block_mappings WHERE block_id = :bid LIMIT 1"
-                        ),
+                        sa_text("SELECT 1 FROM file_block_mappings WHERE block_id = :bid LIMIT 1"),
                         {"bid": str(block.id)},
                     )
                     if recheck.fetchone():
@@ -1257,6 +1306,8 @@ class EnhancedDeduplicationService:
                         os.remove(content_path)
                         if os.path.exists(content_path + ".key"):
                             os.remove(content_path + ".key")
+                    if os.path.exists(content_path + cas_layout.ZST_SIDECAR):
+                        os.remove(content_path + cas_layout.ZST_SIDECAR)
 
                     await db.execute(
                         sa_text("DELETE FROM content_blocks WHERE id = :id"),
@@ -1279,8 +1330,7 @@ class EnhancedDeduplicationService:
         """Get storage path for content hash.
         Uses first 2 chars for sharding: /cas/ab/abcdef123456...
         """
-        shard = content_hash[:2]
-        return os.path.join(self.cas_path, shard, content_hash)
+        return os.path.join(self.cas_path, content_hash[:2], content_hash)
 
 
 # Enhanced singleton instance
