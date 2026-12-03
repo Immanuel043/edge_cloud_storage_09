@@ -22,10 +22,14 @@ export default defineConfig({
         'dist/',
         'old-js-backup/',
       ],
-      lines: 80,
-      branches: 75,
-      functions: 80,
-      statements: 80,
+      // Enforced floor (CI fails below it), set just under current coverage.
+      // Raise it as tests are added; the long-term target is 80/80/80/75.
+      thresholds: {
+        lines: 23,
+        statements: 22,
+        functions: 22,
+        branches: 17,
+      },
     },
     include: ['src/**/*.{test,spec}.{js,jsx,ts,tsx}'],
     exclude: ['node_modules/', 'dist/', 'old-js-backup/'],

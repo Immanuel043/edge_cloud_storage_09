@@ -30,7 +30,7 @@ npm run dev              # Dev server on :3000, proxies /api to :3001
 npm run build            # Production build (tsc + vite)
 npm run type-check       # TypeScript only (no emit)
 npm test                 # Vitest
-npm run test:coverage    # Vitest with v8 coverage (80% threshold)
+npm run test:coverage    # Vitest with v8 coverage (CI floor in vitest.config.ts)
 ```
 
 ### Storage Service (FastAPI) — `services/storage-service/`
@@ -156,7 +156,7 @@ Separate FastAPI service with its own PostgreSQL database. Handles FIDO2/WebAuth
 ## Testing
 
 - **Backend**: pytest with asyncio auto mode, in-memory SQLite, `tests/conftest.py` provides fixtures (`api_client`, `mock_user`, `mock_file`, `mock_redis`, etc.). Coverage target: 80%.
-- **Frontend**: Vitest + jsdom + React Testing Library. Coverage target: 80% lines/statements, 75% branches.
+- **Frontend**: Vitest + jsdom + React Testing Library. Coverage floor enforced via `coverage.thresholds` in `vitest.config.ts` (currently ~23%); long-term target 80% lines/statements, 75% branches.
 - **Web Service**: Jest.
 - **CI** (`.github/workflows/test.yml`): Runs all three test suites + linting (Black, isort, Flake8, Bandit) against PostgreSQL 15 and Redis 7.
 
