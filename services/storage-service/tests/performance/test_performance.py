@@ -77,14 +77,14 @@ class TestDatabasePerformance(PerformanceTest):
         test_files = []
         for i in range(100):
             file_obj = Object(
-                id=str(uuid4()),
+                id=uuid4(),
                 user_id=test_user.id,
                 file_name=f"test_file_{i}.txt",
                 file_size=1024,
                 mime_type="text/plain",
                 storage_type="inline",
                 storage_tier="cache",
-                encryption_key=b"test_key"
+                encryption_key="test_key"
             )
             test_files.append(file_obj)
 
@@ -291,13 +291,13 @@ class TestBatchOperationsPerformance(PerformanceTest):
         file_ids = []
         for i in range(100):
             file_obj = Object(
-                id=str(uuid4()),
+                id=uuid4(),
                 user_id=test_user.id,
                 file_name=f"batch_test_{i}.txt",
                 file_size=1024,
                 mime_type="text/plain",
                 storage_type="inline",
-                encryption_key=b"test"
+                encryption_key="test"
             )
             db_session.add(file_obj)
             file_ids.append(str(file_obj.id))
@@ -407,13 +407,31 @@ class TestConcurrentPerformance(PerformanceTest):
 
 
 # Fixtures
+#
+# One event loop for the module: the app's global async engine pools
+# connections per loop, and per-test loops leave them bound to a closed loop.
+@pytest.fixture(scope="module")
+def event_loop():
+    loop = asyncio.new_event_loop()
+    yield loop
+    loop.close()
+
+#
+# These benchmarks need a live PostgreSQL + Redis (and the full app for the API
+# tests). Fixtures skip, rather than error, when those are not reachable.
 
 @pytest.fixture
 async def db_session():
     """Provide database session for tests."""
+    from sqlalchemy import text
+
     from app.database import AsyncSessionLocal
 
     async with AsyncSessionLocal() as session:
+        try:
+            await session.execute(text("SELECT 1"))
+        except Exception as exc:  # pragma: no cover - depends on environment
+            pytest.skip(f"PostgreSQL not available: {exc}")
         yield session
         await session.rollback()  # Clean up after test
 
@@ -422,12 +440,14 @@ async def db_session():
 async def test_user(db_session):
     """Create test user."""
     from app.models.database import User
-    import bcrypt
+    from app.services.auth import pwd_context
 
+    uid = uuid4()
     user = User(
-        id=str(uuid4()),
-        email="perf_test@example.com",
-        hashed_password=bcrypt.hashpw(b"password123", bcrypt.gensalt()).decode(),
+        id=uid,
+        email=f"perf_test_{uid.hex[:8]}@example.com",
+        username=f"perf_{uid.hex[:12]}",
+        password_hash=pwd_context.hash("password123"),
         is_active=True,
         storage_quota=10 * 1024 * 1024 * 1024  # 10GB
     )
@@ -442,26 +462,38 @@ async def test_user(db_session):
 @pytest.fixture
 async def redis_client():
     """Provide Redis client for tests."""
-    from app.database import get_redis
-    return await get_redis()
+    from app import database
+
+    try:
+        if await database.get_redis() is None:
+            await database.init_redis()
+        client = await database.get_redis()
+        await client.ping()
+    except Exception as exc:  # pragma: no cover - depends on environment
+        pytest.skip(f"Redis not available: {exc}")
+    return client
 
 
 @pytest.fixture
 async def client():
     """Provide HTTP client for API tests."""
-    from httpx import AsyncClient
-    from app.main import app
+    from httpx import ASGITransport, AsyncClient
 
-    async with AsyncClient(app=app, base_url="http://test") as ac:
+    try:
+        from app.main import app
+    except ImportError as exc:  # pragma: no cover - e.g. shared_billing not installed
+        pytest.skip(f"full app not importable: {exc}")
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         yield ac
 
 
 @pytest.fixture
 def auth_headers(test_user):
     """Provide auth headers for API tests."""
-    from app.core.auth import create_access_token
+    from app.services.auth import auth_service
 
-    token = create_access_token(data={"sub": test_user.email})
+    token = auth_service.create_access_token(data={"sub": test_user.email})
     return {"Authorization": f"Bearer {token}"}
 
 

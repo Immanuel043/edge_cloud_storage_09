@@ -141,24 +141,20 @@ async def test_path_fallback_uses_shard_directory(tmp_path, monkeypatch):
             return True
         return real_exists(p)
 
-    real_open = os.open  # not used; aiofiles uses io under the hood
-
     def fake_decrypt(enc, key, idx):
         assert enc == b"CIPHERTEXT-fallback"
         return b"plain-fallback"
 
     monkeypatch.setattr("app.services.scan_streaming.os.path.exists", fake_exists)
 
-    # Patch aiofiles.open to redirect the synthetic /app/... path to our tmp file.
-    import aiofiles
-    real_aiofiles_open = aiofiles.open
+    # Chunks are read via file_streaming._read_all_bytes (sync open in a
+    # thread); redirect the synthetic /app/... path to our tmp file.
+    from app.utils.file_streaming import _read_all_bytes as real_read
 
-    def fake_aiofiles_open(path, *args, **kwargs):
-        if path == expected_fallback:
-            return real_aiofiles_open(str(chunk0), *args, **kwargs)
-        return real_aiofiles_open(path, *args, **kwargs)
+    def fake_read(path):
+        return real_read(str(chunk0) if path == expected_fallback else path)
 
-    monkeypatch.setattr("app.services.scan_streaming.aiofiles.open", fake_aiofiles_open)
+    monkeypatch.setattr("app.services.scan_streaming._read_all_bytes", fake_read)
 
     with patch("app.services.scan_streaming.encryption_service.decrypt_chunk", side_effect=fake_decrypt):
         collected = [c async for c in iter_decrypted_chunks(file_obj, b"k" * 32)]

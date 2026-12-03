@@ -101,7 +101,7 @@ def _make_preview_gen(success_count=3):
     """Create a mock preview generator that succeeds for the first N calls."""
     call_count = [0]
 
-    async def mock_generate(file_path, mime_type, size, file_name):
+    async def mock_generate(file_path, mime_type, size, file_name, allow_slow_decode=False):
         call_count[0] += 1
         if call_count[0] <= success_count:
             return (b'\xff\xd8\xff\xe0fake_jpeg_data', 'image/jpeg')
@@ -216,7 +216,7 @@ class TestGenerateThumbnailsPreviewStatus:
 
         generate_calls = []
 
-        async def mock_generate(file_path, mime_type, size, file_name):
+        async def mock_generate(file_path, mime_type, size, file_name, allow_slow_decode=False):
             generate_calls.append(size)
             return (b'\xff\xd8\xff\xe0fake_jpeg_data', 'image/jpeg')
 

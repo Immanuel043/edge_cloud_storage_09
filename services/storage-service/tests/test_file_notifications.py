@@ -11,13 +11,27 @@ os.environ.setdefault("SECRET_KEY", "test_secret_key_for_testing_only_32b")
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+# Import the two routers without app/routers/__init__.py (which imports every
+# router) and with stubs for optional deps that may be missing. Everything put
+# into sys.modules here is undone afterwards: leaked stubs (e.g. a fake
+# slowapi whose get_remote_address returns 127.0.0.1) broke later tests.
+_modules_before = dict(sys.modules)
+
+
+def _stub_if_missing(name, module):
+    try:
+        importlib.import_module(name)
+    except ImportError:
+        sys.modules[name] = module
+
+
 routers_pkg = types.ModuleType("app.routers")
 routers_pkg.__path__ = [os.path.join(os.path.dirname(__file__), "..", "app", "routers")]
 sys.modules["app.routers"] = routers_pkg
-sys.modules.setdefault("psutil", types.ModuleType("psutil"))
+_stub_if_missing("psutil", types.ModuleType("psutil"))
 aiokafka_stub = types.ModuleType("aiokafka")
 aiokafka_stub.AIOKafkaProducer = object
-sys.modules.setdefault("aiokafka", aiokafka_stub)
+_stub_if_missing("aiokafka", aiokafka_stub)
 fastapi_limiter_stub = types.ModuleType("fastapi_limiter")
 fastapi_limiter_depends_stub = types.ModuleType("fastapi_limiter.depends")
 
@@ -31,16 +45,29 @@ class RateLimiterStub:
 
 
 fastapi_limiter_depends_stub.RateLimiter = RateLimiterStub
-sys.modules.setdefault("fastapi_limiter", fastapi_limiter_stub)
-sys.modules.setdefault("fastapi_limiter.depends", fastapi_limiter_depends_stub)
+_stub_if_missing("fastapi_limiter", fastapi_limiter_stub)
+_stub_if_missing("fastapi_limiter.depends", fastapi_limiter_depends_stub)
 slowapi_stub = types.ModuleType("slowapi")
 slowapi_util_stub = types.ModuleType("slowapi.util")
 slowapi_util_stub.get_remote_address = lambda request: "127.0.0.1"
-sys.modules.setdefault("slowapi", slowapi_stub)
-sys.modules.setdefault("slowapi.util", slowapi_util_stub)
+_stub_if_missing("slowapi", slowapi_stub)
+_stub_if_missing("slowapi.util", slowapi_util_stub)
 
-files_router = importlib.import_module("app.routers.files")  # noqa: E402
-websocket_router = importlib.import_module("app.routers.websocket")  # noqa: E402
+try:
+    files_router = importlib.import_module("app.routers.files")  # noqa: E402
+    websocket_router = importlib.import_module("app.routers.websocket")  # noqa: E402
+finally:
+    # Drop app.* modules imported under the stubbed package and every stub,
+    # so other test modules import the real ones.
+    for _name in list(sys.modules):
+        if _name not in _modules_before and (
+            _name == "app.routers"
+            or _name.startswith("app.")
+            or _name.split(".")[0] in ("slowapi", "fastapi_limiter", "aiokafka", "psutil")
+        ):
+            del sys.modules[_name]
+    if "app.routers" in _modules_before:
+        sys.modules["app.routers"] = _modules_before["app.routers"]
 
 
 class FakeRedis:

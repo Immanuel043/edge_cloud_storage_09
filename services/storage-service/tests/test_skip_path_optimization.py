@@ -95,7 +95,12 @@ class TestMoovAtEndFlag:
                         mock_find.return_value = (0, 1000)  # moov found at offset 0
                         with patch('aiofiles.open', create=True):
                             with patch('builtins.open', create=True):
-                                with patch('asyncio.to_thread', new_callable=AsyncMock):
+                                # Run to_thread targets inline (_find_moov_atom is
+                                # called through asyncio.to_thread).
+                                with patch(
+                                    'asyncio.to_thread',
+                                    new=AsyncMock(side_effect=lambda f, *a, **k: f(*a, **k)),
+                                ):
                                     with patch('os.path.exists', return_value=True):
                                         with patch('os.remove'):
                                             result = await video_transcoder._probe_file_metadata(

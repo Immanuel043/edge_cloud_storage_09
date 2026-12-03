@@ -13,7 +13,6 @@ from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import contains_eager, joinedload, selectinload
 
 from ..models.database import (
     ActivityLog,
@@ -46,17 +45,14 @@ class QueryOptimizer:
         sort_order: str = "desc",
     ) -> List[Object]:
         """
-        Get files with eager-loaded folder information.
+        List a user's (non-deleted) files in one folder with a single query.
 
-        Eliminates N+1 queries when accessing file.folder relationship.
-
-        Performance: Single query instead of N+1 queries.
+        ``Object`` has no ``folder`` relationship (only ``folder_id``), so there
+        is nothing to eager-load; the old ``joinedload(Object.folder)`` raised
+        AttributeError on every call.
         """
 
-        query = select(Object).filter(Object.user_id == user_id)
-
-        # Eager load folder if files have folder_id
-        query = query.options(joinedload(Object.folder))
+        query = select(Object).filter(Object.user_id == user_id, Object.is_deleted == False)
 
         # Filter by folder
         if folder_id:
@@ -88,25 +84,13 @@ class QueryOptimizer:
         db: AsyncSession, file_ids: List[str], user_id: UUID
     ) -> List[Object]:
         """
-        Get multiple files with all related data in single query.
+        Get multiple files of one user in a single query.
 
-        Eager loads:
-        - Folder information
-        - Share links
-        - Favorites
-
-        Performance: 1 query instead of N*3 queries.
+        ``Object`` defines no folder/share_links/favorites relationships, so the
+        former eager-load options raised AttributeError.
         """
 
-        query = (
-            select(Object)
-            .filter(Object.id.in_(file_ids), Object.user_id == user_id)
-            .options(
-                joinedload(Object.folder),
-                selectinload(Object.share_links),
-                selectinload(Object.favorites),
-            )
-        )
+        query = select(Object).filter(Object.id.in_(file_ids), Object.user_id == user_id)
 
         result = await db.execute(query)
         return result.scalars().unique().all()
@@ -120,22 +104,18 @@ class QueryOptimizer:
         db: AsyncSession, user_id: UUID, parent_id: Optional[str] = None, max_depth: int = 5
     ) -> List[Folder]:
         """
-        Get folder tree with optimized recursive loading.
+        Get the folders directly under ``parent_id`` (root when None).
 
-        Uses selectinload to fetch all descendants efficiently.
-
-        Performance: O(depth) queries instead of O(n) queries.
+        ``Folder`` has ``user_id`` (no ``owner_id``/``deleted_at``/``children``);
+        the former filters/eager-load raised AttributeError.
         """
 
-        query = select(Folder).filter(Folder.owner_id == user_id, Folder.deleted_at == None)
+        query = select(Folder).filter(Folder.user_id == user_id)
 
         if parent_id:
             query = query.filter(Folder.parent_id == parent_id)
         else:
             query = query.filter(Folder.parent_id == None)
-
-        # Eager load children recursively (up to max_depth)
-        query = query.options(selectinload(Folder.children))
 
         result = await db.execute(query)
         return result.scalars().unique().all()
@@ -173,7 +153,7 @@ class QueryOptimizer:
                 func.coalesce(file_count_subq.c.total_size, 0).label("total_size"),
             )
             .outerjoin(file_count_subq, Folder.id == file_count_subq.c.folder_id)
-            .filter(Folder.owner_id == user_id, Folder.deleted_at == None)
+            .filter(Folder.user_id == user_id)
         )
 
         if parent_id:
