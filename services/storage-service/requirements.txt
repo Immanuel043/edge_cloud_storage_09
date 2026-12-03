@@ -100,6 +100,9 @@ python-docx==1.1.0
 # -----------------------------------------------------------------------------
 pytesseract==0.3.10
 easyocr==1.7.0
+# easyocr depends on opencv-python-headless unpinned; 4.12+ needs numpy>=2, which
+# conflicts with numpy==1.26.2 and sends pip backtracking into source builds.
+opencv-python-headless==4.11.0.86
 pdfplumber==0.10.3
 PyPDF2==3.0.1
 
@@ -123,6 +126,9 @@ pandas==2.1.3
 # ML - Time Series Forecasting (for Quota Prediction)
 # -----------------------------------------------------------------------------
 prophet==1.1.5
+# prophet depends on matplotlib unpinned; pin a numpy-1.x-compatible wheel so the
+# resolver never falls back to an old sdist (fails without freetype/libpng).
+matplotlib==3.8.4
 statsmodels==0.14.0
 
 # -----------------------------------------------------------------------------
