@@ -1,244 +1,130 @@
-"""
-Unit Tests for Quota Prediction Service
-Tests the ML algorithms for predicting storage quota usage
-"""
+"""Quota prediction: algorithms on synthetic series + the DB-backed entry points."""
 
-import pytest
 from datetime import datetime, timedelta
-from unittest.mock import MagicMock, patch
 
-from app.services.quota_predictor import QuotaPredictor
-from app.models import UsageHistory
+import numpy as np
+import pandas as pd
+import pytest
+from app.models.database import StorageUsageHistory
+from app.services.quota_predictor import QuotaPredictorService
+
+GiB = 1024**3
+MiB = 1024**2
+
+pytestmark = pytest.mark.ml
 
 
-class TestQuotaPredictor:
-    """Test suite for QuotaPredictor service."""
+def series(values):
+    start = datetime(2026, 1, 1)
+    return pd.DataFrame(
+        {"date": [start + timedelta(days=i) for i in range(len(values))], "storage_used": values}
+    )
 
-    @pytest.fixture
-    def quota_predictor(self, db_session, mock_settings):
-        """Create a QuotaPredictor instance for testing."""
-        return QuotaPredictor(db=db_session, settings=mock_settings)
 
-    def test_predictor_initialization(self, quota_predictor):
-        """Test that QuotaPredictor initializes correctly."""
-        assert quota_predictor is not None
-        assert quota_predictor.db is not None
+@pytest.fixture
+def predictor():
+    return QuotaPredictorService()
 
-    @pytest.mark.asyncio
-    async def test_predict_user_quota_with_history(
-        self, quota_predictor, mock_user, mock_usage_history
-    ):
-        """Test quota prediction with sufficient usage history."""
-        result = await quota_predictor.predict_user_quota(
-            user_id=mock_user.id, days_ahead=7
-        )
 
-        assert result is not None
-        assert "predicted_usage_bytes" in result
-        assert "confidence_score" in result
-        assert "algorithm_used" in result
-        assert "prediction_date" in result
-        assert result["predicted_usage_bytes"] > 0
-        assert 0 <= result["confidence_score"] <= 1
+class TestLinearRegression:
+    def test_perfect_linear_growth(self, predictor):
+        values = [GiB + i * 100 * MiB for i in range(20)]
+        r = predictor._predict_linear_regression(series(values), quota=10 * GiB)
 
-    @pytest.mark.asyncio
-    async def test_predict_user_quota_insufficient_history(
-        self, quota_predictor, mock_user, db_session
-    ):
-        """Test quota prediction with insufficient history (should use fallback)."""
-        # Create only 2 days of history (insufficient for ML)
-        history = [
-            UsageHistory(
-                user_id=mock_user.id,
-                used_bytes=5 * 1024**3,
-                quota_bytes=10 * 1024**3,
-                file_count=100,
-                recorded_at=datetime.utcnow() - timedelta(days=i),
+        last = values[-1]
+        assert r["model_type"] == "linear_regression"
+        assert r["predicted_7d"] == pytest.approx(last + 7 * 100 * MiB, rel=1e-6)
+        assert r["predicted_30d"] == pytest.approx(last + 30 * 100 * MiB, rel=1e-6)
+        assert r["confidence_7d"] == pytest.approx(0.95)
+        assert r["confidence_7d"] > r["confidence_14d"] > r["confidence_30d"]
+        assert r["days_until_full"] == int((10 * GiB - last) / (100 * MiB))
+
+    def test_shrinking_usage_never_fills(self, predictor):
+        values = [5 * GiB - i * MiB for i in range(10)]
+        r = predictor._predict_linear_regression(series(values), quota=10 * GiB)
+        assert r["days_until_full"] is None
+
+
+class TestMovingAverage:
+    def test_steady_growth_is_confident(self, predictor):
+        """Regression: confidence used to be pinned at the 0.3 floor for any
+        realistic byte count (variance in bytes^2 divided by bytes)."""
+        values = [5 * GiB + i * 100 * MiB for i in range(10)]
+        r = predictor._predict_moving_average(series(values), quota=10 * GiB)
+        assert r["confidence_7d"] == pytest.approx(0.8 * 0.9)
+        assert r["predicted_7d"] == values[-1] + 7 * 100 * MiB
+
+    def test_noisy_growth_is_less_confident(self, predictor):
+        rng = np.random.default_rng(0)
+        steady = [5 * GiB + i * 100 * MiB for i in range(10)]
+        noisy = [v + int(rng.integers(-300, 300)) * MiB for v in steady]
+        a = predictor._predict_moving_average(series(steady), quota=10 * GiB)
+        b = predictor._predict_moving_average(series(noisy), quota=10 * GiB)
+        assert b["confidence_7d"] < a["confidence_7d"]
+        assert 0.3 * 0.9 <= b["confidence_7d"] <= 0.8 * 0.9
+
+    def test_flat_usage(self, predictor):
+        r = predictor._predict_moving_average(series([3 * GiB] * 8), quota=10 * GiB)
+        assert r["days_until_full"] is None
+        assert r["predicted_30d"] == 3 * GiB
+
+    def test_single_point(self, predictor):
+        r = predictor._predict_moving_average(series([GiB]), quota=10 * GiB)
+        assert r["confidence_7d"] == pytest.approx(0.5 * 0.9)
+
+
+def test_days_until_full_from_forecast(predictor):
+    forecast = pd.DataFrame(
+        {
+            "ds": [datetime(2026, 1, 1) + timedelta(days=i) for i in range(10)],
+            "yhat": [i * GiB for i in range(10)],
+        }
+    )
+    assert predictor._calculate_days_until_full(forecast, quota=5 * GiB) == 5
+    assert predictor._calculate_days_until_full(forecast, quota=100 * GiB) is None
+
+
+async def test_unknown_model_type_returns_none(predictor):
+    assert await predictor._predict_with_model(series([1, 2, 3]), 10, "nope") is None
+
+
+# --------------------------------------------------------------------------- DB
+
+
+async def test_predict_user_quota_from_history(
+    predictor, db_session, mock_user, mock_usage_history
+):
+    r = await predictor.predict_user_quota(
+        str(mock_user.id), db_session, force_model="linear_regression"
+    )
+    assert r["model_type"] == "linear_regression"
+    assert r["user_id"] == str(mock_user.id)
+    assert r["quota_bytes"] == mock_user.storage_quota
+    assert r["current_usage_bytes"] == mock_usage_history[-1].storage_used
+    assert r["predicted_7d"] > r["current_usage_bytes"]
+
+
+async def test_insufficient_history_returns_none(predictor, db_session, mock_user):
+    for i in range(predictor.MIN_DATA_POINTS - 1):
+        db_session.add(
+            StorageUsageHistory(
+                user_id=mock_user.id, date=datetime.utcnow() - timedelta(days=i), storage_used=GiB
             )
-            for i in range(2)
-        ]
-        db_session.add_all(history)
-        db_session.commit()
-
-        result = await quota_predictor.predict_user_quota(
-            user_id=mock_user.id, days_ahead=7
         )
-
-        # Should fall back to simple linear extrapolation
-        assert result is not None
-        assert result["algorithm_used"] in ["linear_regression", "moving_average"]
-
-    @pytest.mark.asyncio
-    async def test_predict_prophet_algorithm(
-        self, quota_predictor, mock_user, mock_usage_history
-    ):
-        """Test Prophet algorithm prediction."""
-        with patch.object(
-            quota_predictor, "_predict_prophet"
-        ) as mock_prophet:
-            mock_prophet.return_value = {
-                "predicted_usage_bytes": 9 * 1024**3,
-                "confidence_score": 0.85,
-            }
-
-            result = await quota_predictor._predict_prophet(
-                usage_data=mock_usage_history, days_ahead=7
-            )
-
-            assert result["predicted_usage_bytes"] == 9 * 1024**3
-            assert result["confidence_score"] == 0.85
-
-    @pytest.mark.asyncio
-    async def test_predict_linear_regression(
-        self, quota_predictor, mock_user, mock_usage_history
-    ):
-        """Test Linear Regression prediction."""
-        result = await quota_predictor._predict_linear_regression(
-            usage_data=mock_usage_history, days_ahead=7
-        )
-
-        assert result is not None
-        assert "predicted_usage_bytes" in result
-        assert "confidence_score" in result
-        assert result["predicted_usage_bytes"] > 0
-
-    @pytest.mark.asyncio
-    async def test_predict_moving_average(
-        self, quota_predictor, mock_user, mock_usage_history
-    ):
-        """Test Moving Average prediction."""
-        result = await quota_predictor._predict_moving_average(
-            usage_data=mock_usage_history, days_ahead=7, window=7
-        )
-
-        assert result is not None
-        assert "predicted_usage_bytes" in result
-        assert result["predicted_usage_bytes"] > 0
-
-    @pytest.mark.asyncio
-    async def test_batch_predict_all_users(
-        self, quota_predictor, mock_users, db_session
-    ):
-        """Test batch prediction for multiple users."""
-        # Add usage history for each user
-        for user in mock_users:
-            history = [
-                UsageHistory(
-                    user_id=user.id,
-                    used_bytes=user.used_bytes + (i * 100 * 1024**2),
-                    quota_bytes=user.quota_bytes,
-                    file_count=100 + i * 10,
-                    recorded_at=datetime.utcnow() - timedelta(days=30 - i),
-                )
-                for i in range(30)
-            ]
-            db_session.add_all(history)
-        db_session.commit()
-
-        results = await quota_predictor.batch_predict_all_users(days_ahead=7)
-
-        assert len(results) == len(mock_users)
-        for result in results:
-            assert "user_id" in result
-            assert "predicted_usage_bytes" in result
-            assert "confidence_score" in result
-
-    def test_calculate_confidence_score(self, quota_predictor):
-        """Test confidence score calculation."""
-        # High confidence: lots of data, low variance
-        score = quota_predictor._calculate_confidence_score(
-            data_points=100, variance=0.1
-        )
-        assert score > 0.8
-
-        # Low confidence: few data points, high variance
-        score = quota_predictor._calculate_confidence_score(
-            data_points=5, variance=0.9
-        )
-        assert score < 0.5
-
-    @pytest.mark.asyncio
-    async def test_prediction_accuracy_metrics(
-        self, quota_predictor, mock_user, mock_usage_history
-    ):
-        """Test that predictions include accuracy metrics."""
-        result = await quota_predictor.predict_user_quota(
-            user_id=mock_user.id, days_ahead=7
-        )
-
-        assert "confidence_score" in result
-        assert "algorithm_used" in result
-        assert result["confidence_score"] >= 0
-        assert result["confidence_score"] <= 1
-
-    @pytest.mark.asyncio
-    async def test_prediction_with_zero_usage(
-        self, quota_predictor, db_session
-    ):
-        """Test prediction for user with zero usage."""
-        from app.models import User
-
-        zero_user = User(
-            id=999,
-            username="zerouser",
-            email="zero@example.com",
-            quota_bytes=10 * 1024**3,
-            used_bytes=0,
-            created_at=datetime.utcnow(),
-        )
-        db_session.add(zero_user)
-        db_session.commit()
-
-        result = await quota_predictor.predict_user_quota(
-            user_id=zero_user.id, days_ahead=7
-        )
-
-        # Should handle zero usage gracefully
-        assert result["predicted_usage_bytes"] >= 0
-
-    @pytest.mark.asyncio
-    async def test_prediction_date_accuracy(
-        self, quota_predictor, mock_user, mock_usage_history
-    ):
-        """Test that prediction date is calculated correctly."""
-        days_ahead = 14
-        result = await quota_predictor.predict_user_quota(
-            user_id=mock_user.id, days_ahead=days_ahead
-        )
-
-        predicted_date = datetime.fromisoformat(result["prediction_date"])
-        expected_date = datetime.utcnow() + timedelta(days=days_ahead)
-
-        # Allow 1-minute tolerance for test execution time
-        assert abs((predicted_date - expected_date).total_seconds()) < 60
+    await db_session.flush()
+    assert await predictor.predict_user_quota(str(mock_user.id), db_session) is None
 
 
-@pytest.mark.ml
-@pytest.mark.unit
-class TestQuotaPredictionAlgorithms:
-    """Test individual ML algorithms in isolation."""
+async def test_unknown_user_returns_none(predictor, db_session, db_engine):
+    import uuid
 
-    @pytest.fixture
-    def sample_usage_data(self):
-        """Create sample usage data for algorithm testing."""
-        return [
-            {
-                "date": datetime.utcnow() - timedelta(days=30 - i),
-                "used_bytes": (5 * 1024**3) + (i * 50 * 1024**2),
-                "quota_bytes": 10 * 1024**3,
-            }
-            for i in range(30)
-        ]
+    assert await predictor.predict_user_quota(str(uuid.uuid4()), db_session) is None
 
-    def test_linear_regression_increasing_trend(self, sample_usage_data):
-        """Test linear regression with increasing usage trend."""
-        # This would test the actual algorithm implementation
-        pass  # Implementation depends on actual service structure
 
-    def test_moving_average_stability(self, sample_usage_data):
-        """Test moving average with stable usage pattern."""
-        pass  # Implementation depends on actual service structure
-
-    def test_exponential_smoothing_recent_spike(self, sample_usage_data):
-        """Test exponential smoothing with recent usage spike."""
-        pass  # Implementation depends on actual service structure
+async def test_batch_predicts_only_users_with_history(
+    predictor, db_session, mock_user, mock_usage_history, mock_users
+):
+    results = await predictor.batch_predict_all_users(db_session)
+    ids = {r["user_id"] for r in results}
+    assert str(mock_user.id) in ids
+    assert not ids & {str(u.id) for u in mock_users}

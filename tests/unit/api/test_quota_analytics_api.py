@@ -1,102 +1,82 @@
-"""
-Unit Tests for Quota Analytics API Endpoints
-Tests REST API endpoints for quota prediction and alerts
-"""
+"""Quota analytics endpoints (/api/v1/quota/*) against the real schema."""
 
 import pytest
-from datetime import datetime, timedelta
-from fastapi import status
+
+pytestmark = pytest.mark.api
+
+BASE = "/api/v1/quota"
 
 
-class TestQuotaAnalyticsAPI:
-    """Test suite for Quota Analytics API endpoints."""
+@pytest.fixture
+def plan_allows_ai(async_client, mock_user):
+    """Bypass the billing plan gate on /prediction (BillingService needs seeded plans)."""
+    from app.main import app
 
-    def test_get_quota_prediction(
-        self, api_client, mock_user, mock_quota_prediction
-    ):
-        """Test GET /api/quota-analytics/prediction endpoint."""
-        response = api_client.get(
-            f"/api/quota-analytics/prediction?user_id={mock_user.id}"
-        )
+    route = next(r for r in app.routes if getattr(r, "path", "") == f"{BASE}/prediction")
+    gates = [
+        d.call
+        for d in route.dependant.dependencies
+        if getattr(d.call, "__name__", "").startswith("require_plan_feature__")
+    ]
+    assert gates, "plan gate not found on /prediction"
 
-        assert response.status_code == status.HTTP_200_OK
-        data = response.json()
-        assert "predicted_usage_bytes" in data
-        assert "confidence_score" in data
-        assert "prediction_date" in data
-        assert data["predicted_usage_bytes"] > 0
+    async def _allow():
+        return mock_user
 
-    def test_get_quota_history(self, api_client, mock_user, mock_usage_history):
-        """Test GET /api/quota-analytics/history endpoint."""
-        response = api_client.get(
-            f"/api/quota-analytics/history?user_id={mock_user.id}&days=30"
-        )
+    for g in gates:
+        app.dependency_overrides[g] = _allow
+    return async_client
 
-        assert response.status_code == status.HTTP_200_OK
-        data = response.json()
-        assert "history" in data
-        assert len(data["history"]) > 0
-        assert all("used_bytes" in h for h in data["history"])
-        assert all("recorded_at" in h for h in data["history"])
 
-    def test_get_quota_alerts(self, api_client, mock_user, mock_quota_alert):
-        """Test GET /api/quota-analytics/alerts endpoint."""
-        response = api_client.get(
-            f"/api/quota-analytics/alerts?user_id={mock_user.id}"
-        )
+async def test_history(async_client, mock_usage_history):
+    r = await async_client.get(f"{BASE}/history?days=30")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["total_points"] == len(data["data_points"]) >= 29
+    assert data["data_points"][-1]["storage_used"] == mock_usage_history[-1].storage_used
 
-        assert response.status_code == status.HTTP_200_OK
-        data = response.json()
-        assert "alerts" in data
-        assert len(data["alerts"]) > 0
-        for alert in data["alerts"]:
-            assert "alert_type" in alert
-            assert "severity" in alert
-            assert "message" in alert
 
-    def test_get_quota_stats(self, api_client, mock_user):
-        """Test GET /api/quota-analytics/stats endpoint."""
-        response = api_client.get(
-            f"/api/quota-analytics/stats?user_id={mock_user.id}"
-        )
+async def test_history_validates_days(async_client):
+    assert (await async_client.get(f"{BASE}/history?days=3")).status_code == 422
 
-        assert response.status_code == status.HTTP_200_OK
-        data = response.json()
-        assert "current_usage_bytes" in data
-        assert "quota_bytes" in data
-        assert "usage_percentage" in data
-        assert 0 <= data["usage_percentage"] <= 100
 
-    def test_dismiss_alert(self, api_client, mock_user, mock_quota_alert):
-        """Test POST /api/quota-analytics/alerts/{id}/dismiss endpoint."""
-        response = api_client.post(
-            f"/api/quota-analytics/alerts/{mock_quota_alert.id}/dismiss"
-        )
+async def test_alerts_list_and_dismiss(async_client, mock_quota_alert):
+    """Regression: listing alerts 500'd on the nonexistent alert.usage_percent."""
+    r = await async_client.get(f"{BASE}/alerts")
+    assert r.status_code == 200, r.text
+    [alert] = r.json()
+    assert alert["alert_type"] == "70_percent"
+    assert alert["usage_percent"] == pytest.approx(70.0)
+    assert "70% full" in alert["message"]
 
-        assert response.status_code == status.HTTP_200_OK
-        data = response.json()
-        assert data["dismissed"] is True
+    r = await async_client.post(f"{BASE}/alerts/dismiss", json={"alert_id": alert["id"]})
+    assert r.status_code == 200, r.text
+    assert (await async_client.get(f"{BASE}/alerts")).json() == []
+    assert len((await async_client.get(f"{BASE}/alerts?include_dismissed=true")).json()) == 1
 
-    def test_prediction_with_invalid_user(self, api_client):
-        """Test prediction endpoint with non-existent user."""
-        response = api_client.get(
-            "/api/quota-analytics/prediction?user_id=99999"
-        )
 
-        assert response.status_code == status.HTTP_404_NOT_FOUND
+async def test_stats(async_client, mock_usage_history, mock_quota_prediction, mock_quota_alert):
+    r = await async_client.get(f"{BASE}/stats")
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["current_usage"]["percent"] == pytest.approx(0.5)
+    assert data["trends"]["growth_rate_30d"] > 0
+    assert data["predictions"]["available"] is True
+    assert data["alerts"]["active_count"] == 1
 
-    def test_prediction_caching(self, api_client, mock_user, mock_quota_prediction):
-        """Test that predictions are cached for performance."""
-        # First request
-        response1 = api_client.get(
-            f"/api/quota-analytics/prediction?user_id={mock_user.id}"
-        )
-        # Second request (should be cached)
-        response2 = api_client.get(
-            f"/api/quota-analytics/prediction?user_id={mock_user.id}"
-        )
 
-        assert response1.status_code == status.HTTP_200_OK
-        assert response2.status_code == status.HTTP_200_OK
-        # Results should be identical (from cache)
-        assert response1.json() == response2.json()
+async def test_prediction_generated_then_cached(plan_allows_ai, mock_usage_history):
+    client = plan_allows_ai
+    r = await client.get(f"{BASE}/prediction")
+    assert r.status_code == 200, r.text
+    first = r.json()
+    assert first["predicted_30d"] > first["current_usage_bytes"]
+    assert first["model_type"] in ("prophet", "linear_regression", "moving_average")
+
+    cached = (await client.get(f"{BASE}/prediction")).json()
+    assert cached["predicted_30d"] == first["predicted_30d"]
+
+
+async def test_prediction_needs_history(plan_allows_ai):
+    r = await plan_allows_ai.get(f"{BASE}/prediction")
+    assert r.status_code == 400

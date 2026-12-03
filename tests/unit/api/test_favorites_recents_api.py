@@ -3,13 +3,13 @@ Unit tests for Favorites and Recents API endpoints
 Tests the /api/v1/files/recents and /api/v1/files/favorites endpoints
 """
 
-import pytest
 from datetime import datetime, timedelta
 from uuid import uuid4
+
+import pytest
+from app.models.database import Favorite, Object, User
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
-
-from services.storage_service.app.models.database import User, Object, Favorite
 
 
 @pytest.mark.asyncio
@@ -35,9 +35,11 @@ class TestRecentsAPI:
                 storage_tier="hot",
                 storage_type="inline",
                 storage_key="test_key",
-                encryption_key=b"test_encryption_key",
+                encryption_key="test_encryption_key",
                 content_hash=f"hash_{i}",
-                last_accessed=now - timedelta(days=i),
+                # A minute inside each day boundary: the endpoint computes its
+                # cutoff slightly after `now`, so exactly-N-days would race.
+                last_accessed=now - timedelta(days=i) + timedelta(minutes=1),
                 created_at=now - timedelta(days=30),
             )
             db_session.add(file_obj)
@@ -78,7 +80,7 @@ class TestRecentsAPI:
                 storage_tier="hot",
                 storage_type="inline",
                 storage_key="test_key",
-                encryption_key=b"test_encryption_key",
+                encryption_key="test_encryption_key",
                 content_hash=f"hash_{i}",
                 last_accessed=now - timedelta(hours=i),
                 created_at=now - timedelta(days=30),
@@ -148,6 +150,7 @@ class TestRecentsAPI:
             storage_quota=10 * 1024**3,
         )
         db_session.add(other_user)
+        await db_session.flush()  # objects has an FK to users but no ORM relationship
 
         # Create file for other user
         other_file = Object(
@@ -159,7 +162,7 @@ class TestRecentsAPI:
             storage_tier="hot",
             storage_type="inline",
             storage_key="test_key",
-            encryption_key=b"test_encryption_key",
+            encryption_key="test_encryption_key",
             content_hash="other_hash",
             last_accessed=now,
             created_at=now,
@@ -176,7 +179,7 @@ class TestRecentsAPI:
             storage_tier="hot",
             storage_type="inline",
             storage_key="test_key",
-            encryption_key=b"test_encryption_key",
+            encryption_key="test_encryption_key",
             content_hash="user_hash",
             last_accessed=now,
             created_at=now,
@@ -212,7 +215,7 @@ class TestRecentsAPI:
             storage_tier="cold",
             storage_type="inline",
             storage_key="test_key",
-            encryption_key=b"test_encryption_key",
+            encryption_key="test_encryption_key",
             content_hash="old_hash",
             last_accessed=datetime.utcnow() - timedelta(days=90),
             created_at=datetime.utcnow() - timedelta(days=100),
@@ -254,7 +257,7 @@ class TestFavoritesAPI:
                 storage_tier="hot",
                 storage_type="inline",
                 storage_key="test_key",
-                encryption_key=b"test_encryption_key",
+                encryption_key="test_encryption_key",
                 content_hash=f"hash_{i}",
                 created_at=now - timedelta(days=i),
             )
@@ -306,7 +309,7 @@ class TestFavoritesAPI:
             storage_tier="hot",
             storage_type="inline",
             storage_key="test_key",
-            encryption_key=b"test_encryption_key",
+            encryption_key="test_encryption_key",
             content_hash="test_hash",
             created_at=datetime.utcnow(),
         )
@@ -338,16 +341,14 @@ class TestFavoritesAPI:
             storage_tier="hot",
             storage_type="inline",
             storage_key="test_key",
-            encryption_key=b"test_encryption_key",
+            encryption_key="test_encryption_key",
             content_hash="test_hash",
             created_at=datetime.utcnow(),
         )
         db_session.add(file_obj)
 
         # Add to favorites
-        favorite = Favorite(
-            id=uuid4(), user_id=test_user.id, file_id=file_obj.id
-        )
+        favorite = Favorite(id=uuid4(), user_id=test_user.id, file_id=file_obj.id)
         db_session.add(favorite)
         await db_session.commit()
 
@@ -376,7 +377,7 @@ class TestFavoritesAPI:
             storage_tier="hot",
             storage_type="inline",
             storage_key="test_key",
-            encryption_key=b"test_encryption_key",
+            encryption_key="test_encryption_key",
             content_hash="test_hash",
             created_at=datetime.utcnow(),
         )
@@ -426,6 +427,7 @@ class TestFavoritesAPI:
             storage_quota=10 * 1024**3,
         )
         db_session.add(other_user)
+        await db_session.flush()  # objects has an FK to users but no ORM relationship
 
         # Create file for other user
         other_file = Object(
@@ -437,7 +439,7 @@ class TestFavoritesAPI:
             storage_tier="hot",
             storage_type="inline",
             storage_key="test_key",
-            encryption_key=b"test_encryption_key",
+            encryption_key="test_encryption_key",
             content_hash="other_hash",
             created_at=datetime.utcnow(),
         )
@@ -466,16 +468,14 @@ class TestFavoritesAPI:
             storage_tier="hot",
             storage_type="inline",
             storage_key="test_key",
-            encryption_key=b"test_encryption_key",
+            encryption_key="test_encryption_key",
             content_hash="test_hash",
             created_at=datetime.utcnow(),
         )
         db_session.add(file_obj)
 
         # Add to favorites
-        favorite = Favorite(
-            id=uuid4(), user_id=test_user.id, file_id=file_obj.id
-        )
+        favorite = Favorite(id=uuid4(), user_id=test_user.id, file_id=file_obj.id)
         db_session.add(favorite)
         await db_session.commit()
 
@@ -502,7 +502,7 @@ class TestFavoritesAPI:
             storage_tier="hot",
             storage_type="inline",
             storage_key="test_key",
-            encryption_key=b"test_encryption_key",
+            encryption_key="test_encryption_key",
             content_hash="test_hash",
             created_at=datetime.utcnow(),
         )
@@ -531,7 +531,7 @@ class TestFavoritesAPI:
             storage_tier="hot",
             storage_type="inline",
             storage_key="test_key",
-            encryption_key=b"test_encryption_key",
+            encryption_key="test_encryption_key",
             content_hash="test_hash",
             created_at=datetime.utcnow(),
         )
@@ -579,7 +579,7 @@ class TestFavoritesRecentsIntegration:
             storage_tier="hot",
             storage_type="inline",
             storage_key="test_key",
-            encryption_key=b"test_encryption_key",
+            encryption_key="test_encryption_key",
             content_hash="test_hash",
             last_accessed=now,
             created_at=now,

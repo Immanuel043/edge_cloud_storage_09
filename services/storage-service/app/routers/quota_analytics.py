@@ -272,7 +272,12 @@ async def get_quota_alerts(
                     alert_type=alert.alert_type,
                     current_usage_bytes=alert.current_usage_bytes,
                     quota_bytes=alert.quota_bytes,
-                    usage_percent=alert.usage_percent,
+                    # Not a stored column; 0-100 as QuotaAlertsView renders it.
+                    usage_percent=(
+                        alert.current_usage_bytes / alert.quota_bytes * 100
+                        if alert.quota_bytes
+                        else 0.0
+                    ),
                     threshold_percent=alert.threshold_percent,
                     predicted_days_remaining=alert.predicted_days_remaining,
                     is_dismissed=alert.is_dismissed,

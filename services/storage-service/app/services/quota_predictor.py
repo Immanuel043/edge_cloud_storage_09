@@ -25,11 +25,12 @@ from ..models.database import QuotaPrediction, StorageUsageHistory, User
 
 logger = logging.getLogger(__name__)
 
-# Configure for multi-core CPU
+# Thread pools for numpy/sklearn: respect operator settings, default to the
+# host's CPU count rather than hard-coding one machine's 32 threads.
 import os
 
-os.environ["OMP_NUM_THREADS"] = "32"
-os.environ["MKL_NUM_THREADS"] = "32"
+os.environ.setdefault("OMP_NUM_THREADS", str(os.cpu_count() or 1))
+os.environ.setdefault("MKL_NUM_THREADS", str(os.cpu_count() or 1))
 
 
 class QuotaPredictorService:
@@ -310,12 +311,16 @@ class QuotaPredictorService:
         pred_14d = current_usage + (growth_per_day * 14)
         pred_30d = current_usage + (growth_per_day * 30)
 
-        # Calculate confidence (based on variance)
-        if len(recent_data) > 1:
-            variance = np.var(recent_data)
-            # Lower variance = higher confidence
-            normalized_variance = variance / (current_usage + 1)
-            base_confidence = max(0.3, min(0.8, 1.0 - normalized_variance))
+        # Confidence from how steady the daily growth is. (The old formula
+        # divided a variance in bytes^2 by bytes, so any real usage pinned
+        # confidence at the 0.3 floor.)
+        if len(recent_data) > 2:
+            deltas = np.diff(recent_data.astype(float))
+            scale = max(abs(float(np.mean(deltas))), float(np.mean(recent_data)) * 0.001, 1.0)
+            noise = float(np.std(deltas)) / scale
+            base_confidence = max(0.3, min(0.8, 1.0 - noise / 2.0))
+        elif len(recent_data) == 2:
+            base_confidence = 0.5
         else:
             base_confidence = 0.5
 

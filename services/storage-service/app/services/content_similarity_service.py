@@ -111,7 +111,9 @@ class ContentSimilarityService:
             # Get all user files (excluding target)
             result = await db.execute(
                 select(Object).where(
-                    Object.user_id == user_id, Object.id != file_id, Object.object_type == "file"
+                    Object.user_id == user_id,
+                    Object.id != file_id,
+                    Object.is_deleted.is_(False),
                 )
             )
             all_files = result.scalars().all()
@@ -213,7 +215,7 @@ class ContentSimilarityService:
 
         try:
             # Get files to process
-            query = select(Object).where(Object.user_id == user_id, Object.object_type == "file")
+            query = select(Object).where(Object.user_id == user_id, Object.is_deleted.is_(False))
 
             if file_ids:
                 query = query.where(Object.id.in_(file_ids))

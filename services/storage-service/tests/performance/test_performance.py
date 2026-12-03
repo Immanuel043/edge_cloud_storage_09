@@ -475,8 +475,13 @@ async def redis_client():
 
 
 @pytest.fixture
-async def client():
-    """Provide HTTP client for API tests."""
+async def client(redis_client):
+    """Provide HTTP client for API tests.
+
+    ASGITransport does not run the app lifespan, so do the part routes need:
+    the rate limiter (fastapi-limiter) must be initialised with Redis.
+    """
+    from fastapi_limiter import FastAPILimiter
     from httpx import ASGITransport, AsyncClient
 
     try:
@@ -484,7 +489,10 @@ async def client():
     except ImportError as exc:  # pragma: no cover - e.g. shared_billing not installed
         pytest.skip(f"full app not importable: {exc}")
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+    await FastAPILimiter.init(redis_client)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test", follow_redirects=True
+    ) as ac:
         yield ac
 
 

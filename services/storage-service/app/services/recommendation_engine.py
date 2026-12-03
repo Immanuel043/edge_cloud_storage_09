@@ -462,7 +462,8 @@ class RecommendationEngine:
                 recommendation = Recommendation(
                     user_id=user_id,
                     file_id=rec["file_id"],
-                    context_file_id=context_file_id,
+                    # Column was renamed context_file_id -> source_file_id (31f08c8dbc4a).
+                    source_file_id=context_file_id,
                     recommendation_type=rec["recommendation_type"],
                     recommendation_score=rec["recommendation_score"],
                     algorithm=rec["algorithm"],
@@ -510,7 +511,7 @@ class RecommendationEngine:
             )
 
             if context_file_id:
-                query = query.where(Recommendation.context_file_id == context_file_id)
+                query = query.where(Recommendation.source_file_id == context_file_id)
 
             query = query.order_by(desc(Recommendation.recommendation_score)).limit(limit)
 
@@ -524,7 +525,13 @@ class RecommendationEngine:
             recommendations = []
             for rec in cached:
                 # Get file details
-                result = await db.execute(select(Object).where(Object.id == rec.file_id))
+                result = await db.execute(
+                    select(Object).where(
+                        Object.id == rec.file_id,
+                        Object.user_id == user_id,
+                        Object.is_deleted == False,  # noqa: E712
+                    )
+                )
                 file_obj = result.scalar_one_or_none()
 
                 if not file_obj:
@@ -533,7 +540,7 @@ class RecommendationEngine:
                 recommendations.append(
                     {
                         "file_id": file_obj.id,
-                        "file_name": file_obj.object_name,
+                        "file_name": file_obj.file_name,
                         "file_size": file_obj.file_size,
                         "mime_type": file_obj.mime_type,
                         "storage_tier": file_obj.storage_tier,
@@ -541,7 +548,7 @@ class RecommendationEngine:
                         "recommendation_score": rec.recommendation_score,
                         "algorithm": rec.algorithm,
                         "reason": rec.reason,
-                        "context_file_id": rec.context_file_id,
+                        "context_file_id": rec.source_file_id,
                         "created_at": file_obj.created_at,
                         "last_accessed": file_obj.last_accessed,
                     }

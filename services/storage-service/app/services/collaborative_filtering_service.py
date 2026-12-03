@@ -38,6 +38,20 @@ from ..monitoring.metrics import metrics_collector
 logger = logging.getLogger(__name__)
 
 
+def _owned_file(file_id: UUID, user_id: UUID):
+    """Only the requesting user's own live files may be recommended.
+
+    Interactions are recorded across users, so candidates can be other
+    users' private files; returning those would leak their names, sizes
+    and types.
+    """
+    return select(Object).where(
+        Object.id == file_id,
+        Object.user_id == user_id,
+        Object.is_deleted == False,  # noqa: E712
+    )
+
+
 class CollaborativeFilteringService:
     """
     Service for collaborative filtering recommendations
@@ -229,7 +243,7 @@ class CollaborativeFilteringService:
             results = []
             for file_id, score in top_recommendations:
                 # Get file details
-                result = await db.execute(select(Object).where(Object.id == UUID(file_id)))
+                result = await db.execute(_owned_file(UUID(file_id), user_id))
                 file_obj = result.scalar_one_or_none()
 
                 if not file_obj:
@@ -241,7 +255,7 @@ class CollaborativeFilteringService:
                 results.append(
                     {
                         "file_id": file_obj.id,
-                        "file_name": file_obj.object_name,
+                        "file_name": file_obj.file_name,
                         "file_size": file_obj.file_size,
                         "mime_type": file_obj.mime_type,
                         "storage_tier": file_obj.storage_tier,
@@ -359,7 +373,7 @@ class CollaborativeFilteringService:
             results = []
             for rec in recommendations:
                 # Get file details
-                result = await db.execute(select(Object).where(Object.id == UUID(rec["file_id"])))
+                result = await db.execute(_owned_file(UUID(rec["file_id"]), user_id))
                 file_obj = result.scalar_one_or_none()
 
                 if not file_obj:
@@ -374,7 +388,7 @@ class CollaborativeFilteringService:
                 results.append(
                     {
                         "file_id": file_obj.id,
-                        "file_name": file_obj.object_name,
+                        "file_name": file_obj.file_name,
                         "file_size": file_obj.file_size,
                         "mime_type": file_obj.mime_type,
                         "storage_tier": file_obj.storage_tier,
@@ -470,7 +484,7 @@ class CollaborativeFilteringService:
             results = []
             for trend in trending:
                 # Get file details
-                result = await db.execute(select(Object).where(Object.id == UUID(trend["file_id"])))
+                result = await db.execute(_owned_file(UUID(trend["file_id"]), user_id))
                 file_obj = result.scalar_one_or_none()
 
                 if not file_obj:
@@ -482,7 +496,7 @@ class CollaborativeFilteringService:
                 results.append(
                     {
                         "file_id": file_obj.id,
-                        "file_name": file_obj.object_name,
+                        "file_name": file_obj.file_name,
                         "file_size": file_obj.file_size,
                         "mime_type": file_obj.mime_type,
                         "storage_tier": file_obj.storage_tier,

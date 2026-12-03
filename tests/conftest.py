@@ -1,368 +1,305 @@
 """
-Pytest Configuration and Shared Fixtures
-Provides reusable test fixtures for database, API clients, and test data
+Shared fixtures for the repo-root test suite (tests/).
+
+Database fixtures run against the real schema on PostgreSQL (the models use
+UUID/JSONB columns that SQLite cannot create). The database comes from
+TEST_DATABASE_URL, else DATABASE_URL; tests that need it are skipped when it
+is unreachable. Each test runs inside a transaction that is rolled back, so
+commits made by route handlers or services never persist between tests.
 """
 
 import asyncio
 import os
 import sys
+import uuid
 from datetime import datetime, timedelta
-from typing import AsyncGenerator, Generator
+from typing import AsyncGenerator
 from unittest.mock import MagicMock, Mock
 
 import pytest
-from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
-from sqlalchemy.orm import Session, sessionmaker
-from sqlalchemy.pool import StaticPool
 
-# Add the app directory to the Python path
+os.environ.setdefault("SECRET_KEY", "test-secret-key-for-unit-tests-only-32b")
+os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://test:test@localhost:5432/test")
+os.environ.setdefault("TESTING", "true")
+# Tests must never pin key fingerprints into a real storage root.
+os.environ.setdefault("KEY_FINGERPRINT_CHECK", "off")
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../services/storage-service"))
 
-from app.config import Settings
-from app.database import get_db
-from app.main import app
-from app.models.database import Base
-from app.models import (
-    ClusteringSession,
-    File,
-    OptimizationSuggestion,
+from app.models.database import (  # noqa: E402
+    Base,
+    Object,
     OrganizationRule,
     QuotaAlert,
     QuotaPrediction,
-    Recommendation,
+    StorageUsageHistory,
     User,
-    UsageHistory,
-    UserInteraction,
 )
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine  # noqa: E402
 
-# =============================================================================
-# Test Database Configuration
-# =============================================================================
-
-# Use in-memory SQLite for fast tests
-TEST_DATABASE_URL = "sqlite:///:memory:"
-TEST_ASYNC_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
+TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL") or os.environ["DATABASE_URL"]
 
 
 @pytest.fixture(scope="session")
 def event_loop():
-    """Create an instance of the default event loop for the test session."""
-    loop = asyncio.get_event_loop_policy().new_event_loop()
+    """One loop for the session so the shared engine's connections stay valid."""
+    loop = asyncio.new_event_loop()
     yield loop
     loop.close()
 
 
-@pytest.fixture(scope="function")
-def db_engine():
-    """Create a fresh database engine for each test."""
-    engine = create_engine(
-        TEST_DATABASE_URL,
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    Base.metadata.create_all(bind=engine)
-    yield engine
-    Base.metadata.drop_all(bind=engine)
-    engine.dispose()
+# =============================================================================
+# Database
+# =============================================================================
 
 
-@pytest.fixture(scope="function")
-def db_session(db_engine) -> Generator[Session, None, None]:
-    """Create a fresh database session for each test."""
-    TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=db_engine)
-    session = TestingSessionLocal()
+@pytest.fixture(scope="session")
+async def db_engine():
+    engine = create_async_engine(TEST_DATABASE_URL, pool_pre_ping=True)
     try:
-        yield session
-    finally:
-        session.close()
-
-
-@pytest.fixture(scope="function")
-async def async_db_session() -> AsyncGenerator[AsyncSession, None]:
-    """Create an async database session for async tests."""
-    engine = create_async_engine(
-        TEST_ASYNC_DATABASE_URL,
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-
-    AsyncSessionLocal = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-
-    async with AsyncSessionLocal() as session:
-        yield session
-
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
-
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+    except Exception as e:  # unreachable DB, bad credentials, not Postgres...
+        await engine.dispose()
+        pytest.skip(f"PostgreSQL test database unavailable ({type(e).__name__}: {e})")
+    yield engine
     await engine.dispose()
 
 
-# =============================================================================
-# API Client Fixtures
-# =============================================================================
+@pytest.fixture
+async def db_session(db_engine) -> AsyncGenerator[AsyncSession, None]:
+    """Session bound to an outer transaction that is rolled back after the test.
 
-
-@pytest.fixture(scope="function")
-def api_client(db_session):
-    """Create a FastAPI test client with database override."""
-
-    def override_get_db():
+    ``create_savepoint`` turns the session's own commit()/rollback() into
+    savepoint operations, so code under test can commit freely.
+    """
+    async with db_engine.connect() as conn:
+        outer = await conn.begin()
+        session = AsyncSession(
+            bind=conn, expire_on_commit=False, join_transaction_mode="create_savepoint"
+        )
         try:
-            yield db_session
+            yield session
         finally:
-            pass
-
-    app.dependency_overrides[get_db] = override_get_db
-    client = TestClient(app)
-    yield client
-    app.dependency_overrides.clear()
+            await session.close()
+            await outer.rollback()
 
 
 # =============================================================================
-# Mock User Fixtures
+# Users and files
 # =============================================================================
+
+
+def make_user(i: int = 0, **kw) -> User:
+    tag = uuid.uuid4().hex[:10]
+    defaults = dict(
+        id=uuid.uuid4(),
+        username=f"user{i}_{tag}",
+        email=f"user{i}_{tag}@example.com",
+        password_hash="x",
+        storage_quota=10 * 1024**3,
+        storage_used=5 * 1024**3,
+        is_active=True,
+        email_verified=True,
+        created_at=datetime.utcnow(),
+    )
+    defaults.update(kw)
+    return User(**defaults)
 
 
 @pytest.fixture
-def mock_user(db_session) -> User:
-    """Create a mock user for testing."""
-    user = User(
-        id=1,
-        username="testuser",
-        email="test@example.com",
-        quota_bytes=10 * 1024**3,  # 10 GB
-        used_bytes=5 * 1024**3,  # 5 GB used
-        created_at=datetime.utcnow(),
-    )
+async def mock_user(db_session) -> User:
+    user = make_user()
     db_session.add(user)
-    db_session.commit()
-    db_session.refresh(user)
+    await db_session.flush()
     return user
 
 
 @pytest.fixture
-def mock_users(db_session) -> list[User]:
-    """Create multiple mock users for testing."""
+async def test_user(mock_user) -> User:
+    """Alias used by the API tests."""
+    return mock_user
+
+
+@pytest.fixture
+async def mock_users(db_session) -> list:
     users = [
-        User(
-            id=i,
-            username=f"user{i}",
-            email=f"user{i}@example.com",
-            quota_bytes=10 * 1024**3,
-            used_bytes=(i * 1024**3),
-            created_at=datetime.utcnow() - timedelta(days=30 * i),
+        make_user(
+            i, storage_used=i * 1024**3, created_at=datetime.utcnow() - timedelta(days=30 * i)
         )
         for i in range(1, 6)
     ]
     db_session.add_all(users)
-    db_session.commit()
-    for user in users:
-        db_session.refresh(user)
+    await db_session.flush()
     return users
 
 
-# =============================================================================
-# File Fixtures
-# =============================================================================
-
-
-@pytest.fixture
-def mock_file(db_session, mock_user) -> File:
-    """Create a mock file for testing."""
-    file = File(
-        id=1,
-        user_id=mock_user.id,
-        filename="test_file.pdf",
-        original_filename="test_file.pdf",
-        file_path="/storage/test/test_file.pdf",
-        size=1024 * 1024,  # 1 MB
-        mime_type="application/pdf",
-        tier="hot",
+def make_file(user, name: str, **kw) -> Object:
+    defaults = dict(
+        id=uuid.uuid4(),
+        user_id=user.id,
+        file_name=name,
+        file_size=1024 * 1024,
+        mime_type="application/octet-stream",
+        storage_tier="cache",
+        storage_type="chunked",
         created_at=datetime.utcnow(),
         last_accessed=datetime.utcnow(),
     )
-    db_session.add(file)
-    db_session.commit()
-    db_session.refresh(file)
-    return file
+    defaults.update(kw)
+    return Object(**defaults)
 
 
 @pytest.fixture
-def mock_files(db_session, mock_user) -> list[File]:
-    """Create multiple mock files for testing."""
+async def mock_file(db_session, mock_user) -> Object:
+    f = make_file(mock_user, "test_file.pdf", mime_type="application/pdf")
+    db_session.add(f)
+    await db_session.flush()
+    return f
+
+
+@pytest.fixture
+async def mock_files(db_session, mock_user) -> list:
+    specs = [
+        ("report.pdf", "application/pdf", "cache"),
+        ("photo.jpg", "image/jpeg", "cache"),
+        ("clip.mp4", "video/mp4", "warm"),
+        ("archive.zip", "application/zip", "cold"),
+        ("notes.txt", "text/plain", "cache"),
+    ]
     files = [
-        File(
-            id=i,
-            user_id=mock_user.id,
-            filename=f"file_{i}.{ext}",
-            original_filename=f"file_{i}.{ext}",
-            file_path=f"/storage/test/file_{i}.{ext}",
-            size=1024 * 1024 * i,
+        make_file(
+            mock_user,
+            name,
             mime_type=mime,
-            tier=tier,
+            storage_tier=tier,
+            file_size=1024 * 1024 * i,
             created_at=datetime.utcnow() - timedelta(days=i),
-            last_accessed=datetime.utcnow() - timedelta(days=i // 2),
         )
-        for i, (ext, mime, tier) in enumerate(
-            [
-                ("pdf", "application/pdf", "hot"),
-                ("jpg", "image/jpeg", "hot"),
-                ("mp4", "video/mp4", "warm"),
-                ("zip", "application/zip", "cold"),
-                ("txt", "text/plain", "hot"),
-            ],
-            start=1,
-        )
+        for i, (name, mime, tier) in enumerate(specs, start=1)
     ]
     db_session.add_all(files)
-    db_session.commit()
-    for file in files:
-        db_session.refresh(file)
+    await db_session.flush()
     return files
 
 
 # =============================================================================
-# ML Feature Fixtures
+# ML feature data
 # =============================================================================
 
 
 @pytest.fixture
-def mock_usage_history(db_session, mock_user) -> list[UsageHistory]:
-    """Create mock usage history for quota prediction testing."""
+async def mock_usage_history(db_session, mock_user) -> list:
+    """30 days of steadily growing usage (100 MiB/day)."""
+    today = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
     history = [
-        UsageHistory(
+        StorageUsageHistory(
             user_id=mock_user.id,
-            used_bytes=(5 * 1024**3) + (i * 100 * 1024**2),  # Growing usage
-            quota_bytes=10 * 1024**3,
-            file_count=100 + i * 10,
-            recorded_at=datetime.utcnow() - timedelta(days=30 - i),
+            date=today - timedelta(days=29 - i),
+            storage_used=5 * 1024**3 + i * 100 * 1024**2,
+            file_count=100 + i,
         )
         for i in range(30)
     ]
     db_session.add_all(history)
-    db_session.commit()
+    await db_session.flush()
     return history
 
 
 @pytest.fixture
-def mock_quota_prediction(db_session, mock_user) -> QuotaPrediction:
-    """Create a mock quota prediction."""
+async def mock_quota_prediction(db_session, mock_user) -> QuotaPrediction:
     prediction = QuotaPrediction(
         user_id=mock_user.id,
-        predicted_usage_bytes=9 * 1024**3,
-        prediction_date=datetime.utcnow() + timedelta(days=7),
-        confidence_score=0.85,
-        algorithm_used="prophet",
-        created_at=datetime.utcnow(),
+        model_type="linear_regression",
+        predicted_7d=6 * 1024**3,
+        predicted_14d=7 * 1024**3,
+        predicted_30d=9 * 1024**3,
+        confidence_7d=0.9,
+        confidence_14d=0.8,
+        confidence_30d=0.7,
+        days_until_full=40,
     )
     db_session.add(prediction)
-    db_session.commit()
-    db_session.refresh(prediction)
+    await db_session.flush()
     return prediction
 
 
 @pytest.fixture
-def mock_quota_alert(db_session, mock_user) -> QuotaAlert:
-    """Create a mock quota alert."""
+async def mock_quota_alert(db_session, mock_user) -> QuotaAlert:
     alert = QuotaAlert(
         user_id=mock_user.id,
-        alert_type="warning",
-        severity="high",
-        predicted_full_date=datetime.utcnow() + timedelta(days=14),
+        alert_type="70_percent",
         current_usage_bytes=7 * 1024**3,
-        predicted_usage_bytes=9.5 * 1024**3,
-        message="Storage will reach 95% capacity in 14 days",
-        created_at=datetime.utcnow(),
+        quota_bytes=mock_user.storage_quota,
+        threshold_percent=0.70,
     )
     db_session.add(alert)
-    db_session.commit()
-    db_session.refresh(alert)
+    await db_session.flush()
     return alert
 
 
 @pytest.fixture
-def mock_optimization_suggestion(db_session, mock_user) -> OptimizationSuggestion:
-    """Create a mock storage optimization suggestion."""
-    suggestion = OptimizationSuggestion(
+async def mock_rule(db_session, mock_user) -> OrganizationRule:
+    rule = OrganizationRule(
         user_id=mock_user.id,
-        suggestion_type="tier_migration",
-        priority="high",
-        estimated_savings_bytes=2 * 1024**3,
-        title="Move old files to cold storage",
-        description="10 files haven't been accessed in 60 days",
-        action_data={"file_ids": [1, 2, 3], "target_tier": "cold"},
-        created_at=datetime.utcnow(),
+        rule_name="PDFs",
+        rule_type="extension",
+        file_extensions=[".pdf"],
+        target_folder_path="/Documents/PDF",
+        priority=10,
+        is_active=True,
     )
-    db_session.add(suggestion)
-    db_session.commit()
-    db_session.refresh(suggestion)
-    return suggestion
-
-
-@pytest.fixture
-def mock_clustering_session(db_session, mock_user) -> ClusteringSession:
-    """Create a mock clustering session for auto-organization."""
-    session = ClusteringSession(
-        user_id=mock_user.id,
-        algorithm="kmeans",
-        num_clusters=5,
-        status="completed",
-        metrics={"silhouette_score": 0.65, "num_files": 100},
-        created_at=datetime.utcnow(),
-        completed_at=datetime.utcnow(),
-    )
-    db_session.add(session)
-    db_session.commit()
-    db_session.refresh(session)
-    return session
-
-
-@pytest.fixture
-def mock_recommendation(db_session, mock_user, mock_file) -> Recommendation:
-    """Create a mock content recommendation."""
-    recommendation = Recommendation(
-        user_id=mock_user.id,
-        file_id=mock_file.id,
-        score=0.85,
-        reason="Similar to recently accessed files",
-        algorithm="content_based",
-        created_at=datetime.utcnow(),
-    )
-    db_session.add(recommendation)
-    db_session.commit()
-    db_session.refresh(recommendation)
-    return recommendation
-
-
-@pytest.fixture
-def mock_user_interaction(db_session, mock_user, mock_file) -> UserInteraction:
-    """Create a mock user interaction for collaborative filtering."""
-    interaction = UserInteraction(
-        user_id=mock_user.id,
-        file_id=mock_file.id,
-        interaction_type="view",
-        rating=4,
-        created_at=datetime.utcnow(),
-    )
-    db_session.add(interaction)
-    db_session.commit()
-    db_session.refresh(interaction)
-    return interaction
+    db_session.add(rule)
+    await db_session.flush()
+    return rule
 
 
 # =============================================================================
-# Mock Service Fixtures
+# HTTP client
+# =============================================================================
+
+
+@pytest.fixture
+async def async_client(db_session, mock_user, monkeypatch):
+    """ASGI client with the DB bound to the test transaction and auth as mock_user.
+
+    Rate limiting needs Redis (FastAPILimiter.init at startup); it is disabled.
+    """
+    from app import database, dependencies
+    from app.main import app
+    from fastapi import Request, Response
+    from fastapi_limiter.depends import RateLimiter
+    from httpx import ASGITransport, AsyncClient
+
+    async def _no_limit(self, request: Request, response: Response):
+        return None
+
+    monkeypatch.setattr(RateLimiter, "__call__", _no_limit)
+
+    async def _db():
+        yield db_session
+
+    async def _user():
+        return mock_user
+
+    app.dependency_overrides[database.get_db] = _db
+    app.dependency_overrides[dependencies.get_db] = _db
+    app.dependency_overrides[dependencies.get_current_user] = _user
+    mock_user.token = "test-token"  # never checked: auth is overridden
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+            yield c
+    finally:
+        app.dependency_overrides.clear()
+
+
+# =============================================================================
+# Plain mocks
 # =============================================================================
 
 
 @pytest.fixture
 def mock_redis():
-    """Create a mock Redis client."""
     redis_mock = MagicMock()
     redis_mock.get.return_value = None
     redis_mock.set.return_value = True
@@ -373,50 +310,6 @@ def mock_redis():
 
 @pytest.fixture
 def mock_kafka_producer():
-    """Create a mock Kafka producer."""
     producer_mock = MagicMock()
     producer_mock.send.return_value = Mock()
     return producer_mock
-
-
-@pytest.fixture
-def mock_settings():
-    """Create mock settings for testing."""
-    return Settings(
-        DATABASE_URL=TEST_DATABASE_URL,
-        REDIS_URL="redis://localhost:6379/1",
-        KAFKA_BOOTSTRAP_SERVERS="localhost:9092",
-        ML_QUOTA_PREDICTION_ENABLED=True,
-        ML_STORAGE_OPTIMIZATION_ENABLED=True,
-        ML_AUTO_ORGANIZATION_ENABLED=True,
-        ML_CONTENT_RECOMMENDATIONS_ENABLED=True,
-        TESTING=True,
-    )
-
-
-# =============================================================================
-# Helper Functions
-# =============================================================================
-
-
-def assert_dict_contains(actual: dict, expected: dict):
-    """Assert that actual dict contains all keys/values from expected dict."""
-    for key, value in expected.items():
-        assert key in actual, f"Key '{key}' not found in actual dict"
-        assert actual[key] == value, f"Value mismatch for key '{key}': {actual[key]} != {value}"
-
-
-def create_test_file_data(
-    filename: str = "test.pdf",
-    size: int = 1024 * 1024,
-    mime_type: str = "application/pdf",
-    tier: str = "hot",
-) -> dict:
-    """Create test file data dictionary."""
-    return {
-        "filename": filename,
-        "size": size,
-        "mime_type": mime_type,
-        "tier": tier,
-        "created_at": datetime.utcnow().isoformat(),
-    }

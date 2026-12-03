@@ -8,13 +8,13 @@ Orchestrates file organization using ML clustering and rule-based systems:
 - Generates organization suggestions
 """
 
+import fnmatch
 import logging
-import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 from uuid import UUID
 
-from sqlalchemy import and_, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models.database import (
@@ -29,6 +29,15 @@ from ..models.database import (
 from .file_clustering_service import file_clustering_service
 
 logger = logging.getLogger(__name__)
+
+
+def _live_files(user_id):
+    """User's files that organizing may touch (not in trash or quarantine)."""
+    return select(Object).where(
+        Object.user_id == user_id,
+        Object.is_deleted == False,  # noqa: E712
+        Object.is_quarantined == False,  # noqa: E712
+    )
 
 
 class AutoOrganizerService:
@@ -88,7 +97,7 @@ class AutoOrganizerService:
             await db.flush()
 
             # Get user's files
-            result = await db.execute(select(Object).where(Object.user_id == session.user_id))
+            result = await db.execute(_live_files(session.user_id))
             files = result.scalars().all()
 
             if len(files) < session.min_files:
@@ -217,7 +226,7 @@ class AutoOrganizerService:
             for assignment in assignments:
                 # Get file
                 file_result = await db.execute(
-                    select(Object).where(Object.id == assignment.file_id)
+                    select(Object).where(Object.id == assignment.file_id, Object.user_id == user_id)
                 )
                 file_obj = file_result.scalar_one_or_none()
 
@@ -320,14 +329,19 @@ class AutoOrganizerService:
             rules = result.scalars().all()
 
             # Get user's files
-            files_result = await db.execute(select(Object).where(Object.user_id == user_id))
+            files_result = await db.execute(_live_files(user_id))
             files = files_result.scalars().all()
 
             total_organized = 0
+            # Rules run highest priority first; a file placed by one rule is
+            # not moved again by a lower-priority rule.
+            organized_ids = set()
 
             for rule in rules:
                 # Match files against rule
-                matched_files = self._match_files_to_rule(files, rule)
+                matched_files = [
+                    f for f in self._match_files_to_rule(files, rule) if f.id not in organized_ids
+                ]
 
                 if not matched_files:
                     continue
@@ -342,6 +356,7 @@ class AutoOrganizerService:
 
                     # Move file
                     file_obj.folder_id = target_folder.id
+                    organized_ids.add(file_obj.id)
                     total_organized += 1
 
                 # Update rule statistics
@@ -391,7 +406,8 @@ class AutoOrganizerService:
             file_ext = (
                 file_obj.file_name.rsplit(".", 1)[-1].lower() if "." in file_obj.file_name else ""
             )
-            if file_ext not in rule.file_extensions:
+            allowed = {e.lower().lstrip(".") for e in rule.file_extensions if e}
+            if file_ext not in allowed:
                 return False
 
         # Keyword matching
@@ -402,8 +418,6 @@ class AutoOrganizerService:
 
         # Date matching
         if rule.date_range_days:
-            from datetime import timedelta
-
             cutoff_date = datetime.utcnow() - timedelta(days=rule.date_range_days)
 
             if rule.date_field == "created_at":
@@ -416,10 +430,13 @@ class AutoOrganizerService:
         return True
 
     def _matches_pattern(self, filename: str, pattern: str) -> bool:
-        """Check if filename matches wildcard pattern"""
-        # Convert wildcard pattern to regex
-        regex_pattern = pattern.replace("*", ".*").replace("?", ".")
-        return re.match(regex_pattern, filename, re.IGNORECASE) is not None
+        """Case-insensitive shell-style wildcard match against the whole name.
+
+        fnmatch escapes everything except * ? [..], so a user pattern can't be
+        an arbitrary (possibly catastrophic) regex, and "*.pdf" no longer
+        matches "a.pdf.exe" the way an unanchored re.match did.
+        """
+        return fnmatch.fnmatchcase(filename.lower(), pattern.lower())
 
     def _get_target_path_for_file(
         self, base_path: str, file_obj: Object, create_subfolder_by_date: bool
@@ -445,38 +462,36 @@ class AutoOrganizerService:
         """
         Get existing folder or create new one
 
-        Handles nested paths like /Work/Reports/2024
+        Handles nested paths like /Work/Reports/2024. Paths are stored the way
+        the folders router stores them: absolute ("/Work/Reports"), top-level
+        folders parented to the user's "/" root folder when it exists.
         """
-        # Normalize path
-        folder_path = folder_path.strip("/")
+        parts = [p for p in folder_path.split("/") if p and p not in (".", "..")]
+        if not parts:
+            raise ValueError("Target folder path is empty")
 
-        # Check if folder exists
-        result = await db.execute(
-            select(Folder).where(Folder.user_id == user_id, Folder.path == folder_path)
-        )
-        existing_folder = result.scalar_one_or_none()
+        async def _find(path: str) -> Optional[Folder]:
+            res = await db.execute(
+                select(Folder).where(Folder.user_id == user_id, Folder.path == path).limit(1)
+            )
+            return res.scalars().first()
 
+        existing_folder = await _find("/" + "/".join(parts))
         if existing_folder:
             return existing_folder
 
-        # Create folder (and parent folders if needed)
-        parts = folder_path.split("/")
+        root = await _find("/")
+        parent_id = root.id if root else None
         current_path = ""
-        parent_id = None
 
         for part in parts:
-            current_path = f"{current_path}/{part}" if current_path else part
+            current_path = f"{current_path}/{part}"
 
-            # Check if this level exists
-            level_result = await db.execute(
-                select(Folder).where(Folder.user_id == user_id, Folder.path == current_path)
-            )
-            level_folder = level_result.scalar_one_or_none()
+            level_folder = await _find(current_path)
 
             if not level_folder:
-                # Create this level
                 level_folder = Folder(
-                    user_id=user_id, folder_name=part, path=current_path, parent_id=parent_id
+                    user_id=user_id, name=part, path=current_path, parent_id=parent_id
                 )
                 db.add(level_folder)
                 await db.flush()

@@ -65,7 +65,10 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r services/storage-service/requirements.txt
-          pip install pytest pytest-asyncio pytest-cov httpx
+          # app.dependencies_plan imports shared_billing (installed the same way in the Dockerfile)
+          pip install -e services/shared-billing
+          # Pinned: tests/conftest.py relies on pytest-asyncio 0.21's event_loop fixture
+          pip install pytest==7.4.3 pytest-asyncio==0.21.1 pytest-cov==4.1.0 pytest-timeout==2.2.0 httpx==0.25.2
 
       - name: Async-generator antipattern check
         # Stdlib-only AST scan; no extra deps. Hard-fails on any
