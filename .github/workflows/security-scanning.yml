@@ -156,6 +156,33 @@ jobs:
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@v3
+        with:
+          output: codeql-sarif
+
+      # Findings summary + SARIF artifact, readable without the Security tab.
+      - name: CodeQL findings summary
+        if: always()
+        run: |
+          python3 - <<'PY' | tee codeql-sarif/findings.txt
+          import glob, json
+          n = 0
+          for f in glob.glob("codeql-sarif/*.sarif"):
+              for run in json.load(open(f))["runs"]:
+                  for r in run.get("results", []):
+                      loc = r["locations"][0]["physicalLocation"]
+                      line = loc.get("region", {}).get("startLine", "?")
+                      print(f'{r.get("level","warning")}\t{r["ruleId"]}\t{loc["artifactLocation"]["uri"]}:{line}\t{r["message"]["text"][:160]}')
+                      n += 1
+          print(f"Total: {n}")
+          PY
+          { echo '## CodeQL (${{ matrix.language }})'; echo '```'; cat codeql-sarif/findings.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload CodeQL SARIF
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: codeql-${{ matrix.language }}
+          path: codeql-sarif/
 
   # Secrets scanning
   secrets-scan:
