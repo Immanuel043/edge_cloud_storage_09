@@ -55,9 +55,9 @@ export class FileController {
       );
 
       // Forward headers
-      res.setHeader('Content-Type', response.headers['content-type'] || 'application/octet-stream');
+      res.setHeader('Content-Type', String(response.headers['content-type'] || 'application/octet-stream'));
       if (response.headers['content-length']) {
-        res.setHeader('Content-Length', response.headers['content-length']);
+        res.setHeader('Content-Length', String(response.headers['content-length']));
       }
       if (response.headers['content-disposition']) {
         res.setHeader('Content-Disposition', response.headers['content-disposition']);
@@ -162,8 +162,8 @@ export class FileController {
       );
 
       // Forward the image response
-      res.set('Content-Type', response.headers['content-type'] || 'image/jpeg');
-      res.set('Cache-Control', response.headers['cache-control'] || 'public, max-age=2592000');
+      res.set('Content-Type', String(response.headers['content-type'] || 'image/jpeg'));
+      res.set('Cache-Control', String(response.headers['cache-control'] || 'public, max-age=2592000'));
       if (response.headers['x-cache']) {
         res.set('X-Cache', response.headers['x-cache']);
       }

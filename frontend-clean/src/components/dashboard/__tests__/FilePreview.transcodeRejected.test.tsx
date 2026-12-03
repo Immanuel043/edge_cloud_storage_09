@@ -31,7 +31,7 @@ const REJECTED_PAYLOAD = {
 };
 
 describe('FilePreview – transcode rejected', () => {
-  let fetchSpy: MockInstance<Parameters<typeof fetch>, ReturnType<typeof fetch>>;
+  let fetchSpy: MockInstance<typeof fetch>;
 
   beforeEach(() => {
     fetchSpy = vi.spyOn(global, 'fetch').mockImplementation(async (input) => {

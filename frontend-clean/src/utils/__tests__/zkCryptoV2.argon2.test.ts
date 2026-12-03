@@ -10,7 +10,7 @@ type HashOpts = { mem: number; time: number; parallelism: number };
 
 // zkCryptoV2 caches the global argon2 object after first use, so install one
 // stable stub and swap its implementation per test.
-const hash = vi.fn<[HashOpts], Promise<{ hash: ArrayBuffer; hashHex: string }>>();
+const hash = vi.fn<(o: HashOpts) => Promise<{ hash: ArrayBuffer; hashHex: string }>>();
 (window as unknown as { argon2: unknown }).argon2 = { hash, ArgonType: { Argon2id: 2 } };
 
 function installArgon2(impl: (o: HashOpts) => Promise<{ hash: ArrayBuffer; hashHex: string }>) {
