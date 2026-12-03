@@ -956,11 +956,14 @@ async def download_shared_folder_as_zip(
         raise HTTPException(status_code=404, detail="No downloadable files in folder")
 
     # Build ZIP entries with folder structure
+    from ..utils.resolved_file_view import ResolvedFileView
+
     entries = []
     for file_obj in files:
         folder_path = folder_paths.get(str(file_obj.folder_id), "")
         zip_path = f"{folder_path}{file_obj.file_name}"
-        entries.append(ZipFileEntry(file_obj, zip_path))
+        # Resolve dedup references so the ZIP reads the referenced storage
+        entries.append(ZipFileEntry(await ResolvedFileView.resolve(file_obj, db), zip_path))
 
     # Generate ZIP filename
     safe_name = "".join(c for c in root_folder.name if c.isalnum() or c in (" ", "-", "_")).rstrip()

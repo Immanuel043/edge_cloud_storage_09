@@ -35,9 +35,18 @@ class ZipFileEntry:
 
 
 async def _read_file_content(file_obj, encryption_service) -> Optional[bytes]:
-    """Read, decrypt, and decompress a single file. Returns None on failure."""
+    """Read, decrypt, and decompress a single file. Returns None on failure.
+
+    ``file_obj`` should be a ``ResolvedFileView`` so dedup references read the
+    referenced file's storage.
+    """
     try:
-        file_key = encryption_service.decrypt_key(file_obj.encryption_key)
+        # Unencrypted CAS files have no wrapped key.
+        file_key = (
+            encryption_service.decrypt_key(file_obj.encryption_key)
+            if file_obj.encryption_key
+            else None
+        )
 
         if file_obj.storage_type == "inline":
             encrypted_data = base64.b64decode(file_obj.storage_key)
@@ -50,11 +59,13 @@ async def _read_file_content(file_obj, encryption_service) -> Optional[bytes]:
             with open(file_obj.object_path, "rb") as f:
                 encrypted_data = f.read()
             content = encryption_service.decrypt_file(encrypted_data, file_key)
-        elif file_obj.storage_type == "chunked":
-            # For chunked files, reassemble from chunks
+        elif file_obj.storage_type in ("chunked", "content_addressed"):
+            # Chunked and dedup (CAS) files: reuse the download decoder, which
+            # handles per-chunk compression and convergent decryption.
             content = await _read_chunked_file(file_obj, file_key, encryption_service)
             if content is None:
                 return None
+            return content
         else:
             logger.warning(
                 f"Skipping file {file_obj.id} — unsupported storage type '{file_obj.storage_type}'"
@@ -78,43 +89,29 @@ async def _read_file_content(file_obj, encryption_service) -> Optional[bytes]:
 
 
 async def _read_chunked_file(file_obj, file_key, encryption_service) -> Optional[bytes]:
-    """Reassemble a chunked (CAS) file into a single bytes buffer."""
+    """Reassemble a chunked or content-addressed (CAS) file into one buffer.
+
+    Previously this misread ``chunk_info`` (CAS ``blocks``/``stored_blocks`` are
+    lists of dicts; chunked files use ``count``/``paths``) and decrypted CAS
+    blocks with the file key, so every chunked and dedup file was silently
+    dropped from ZIP downloads.
+    """
+    from ..routers.files import stream_chunked_range
+
     try:
-        chunk_info = file_obj.chunk_info or {}
-        blocks = chunk_info.get("blocks", [])
-        stored_blocks = chunk_info.get("stored_blocks", {})
-
-        if not blocks or not stored_blocks:
-            logger.warning(f"Skipping chunked file {file_obj.id} — no block info")
-            return None
-
+        size = file_obj.file_size or 0
+        if size <= 0:
+            return b""
         parts = []
-        for block_hash in blocks:
-            block_meta = stored_blocks.get(block_hash)
-            if not block_meta:
-                logger.warning(f"Missing block {block_hash} for file {file_obj.id}")
-                return None
-
-            block_path = block_meta.get("path")
-            if not block_path or not os.path.exists(block_path):
-                logger.warning(f"Block path missing/not found: {block_path} for file {file_obj.id}")
-                return None
-
-            with open(block_path, "rb") as bf:
-                encrypted_block = bf.read()
-
-            # Decrypt block
-            decrypted = encryption_service.decrypt_file(encrypted_block, file_key)
-
-            # Decompress block if needed
-            if block_meta.get("compressed", False):
-                from .compression import decompressor
-
-                decrypted = decompressor.decompress(decrypted)
-
-            parts.append(decrypted)
-
-        return b"".join(parts)
+        async for part in stream_chunked_range(file_obj, 0, size - 1, file_key, encryption_service):
+            parts.append(part)
+        content = b"".join(parts)
+        if len(content) != size:
+            logger.warning(
+                f"Size mismatch reassembling {file_obj.id}: expected={size} got={len(content)}"
+            )
+            return None
+        return content
     except Exception as e:
         logger.error(f"Error reassembling chunked file {file_obj.id}: {e}")
         return None

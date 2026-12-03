@@ -1341,12 +1341,15 @@ async def download_bundle_as_zip(
         )
 
     # Build ZIP entries with folder structure preserved
+    from ..utils.resolved_file_view import ResolvedFileView
+
     entries = []
     for file_obj, bundle_file in files_data:
         zip_path = file_obj.file_name
         if bundle_file.folder_path:
             zip_path = f"{bundle_file.folder_path}{file_obj.file_name}"
-        entries.append(ZipFileEntry(file_obj, zip_path))
+        # Resolve dedup references so the ZIP reads the referenced storage
+        entries.append(ZipFileEntry(await ResolvedFileView.resolve(file_obj, db), zip_path))
 
     # Generate ZIP filename
     safe_name = "".join(c for c in bundle.name if c.isalnum() or c in (" ", "-", "_")).rstrip()
