@@ -501,7 +501,9 @@ def auth_headers(test_user):
     """Provide auth headers for API tests."""
     from app.services.auth import auth_service
 
-    token = auth_service.create_access_token(data={"sub": test_user.email})
+    token = auth_service.create_access_token(
+        data={"sub": str(test_user.id), "email": test_user.email}
+    )
     return {"Authorization": f"Bearer {token}"}
 
 
