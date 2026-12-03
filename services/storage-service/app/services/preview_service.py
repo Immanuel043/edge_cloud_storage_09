@@ -323,8 +323,8 @@ class PreviewService:
                 return None
 
             if is_video and video_transcoder.is_cached(file_id):
-                transcoded_path = os.path.join(video_transcoder.OUTPUT_DIR, f"{file_id}.mp4")
-                if os.path.exists(transcoded_path):
+                transcoded_path = video_transcoder.cached_path(file_id)
+                if transcoded_path and os.path.exists(transcoded_path):
                     logger.info(f"Using transcoded MP4 for preview: {file_obj.file_name}")
                     temp_file_path = transcoded_path
                     use_transcoded = True

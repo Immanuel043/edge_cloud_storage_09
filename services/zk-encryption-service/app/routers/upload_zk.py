@@ -31,6 +31,7 @@ from sqlalchemy import func, select, update
 import httpx
 
 from app.config import settings
+from app.utils.safe_paths import safe_join
 from app.database import get_db
 from app.dependencies import get_current_zk_user
 from app.services.bandwidth_throttle import bandwidth_throttle_service
@@ -450,11 +451,11 @@ async def upload_chunk(
         from pathlib import Path
 
         # Storage directory - use ZK-specific isolated path
-        storage_dir = Path(settings.ZK_STORAGE_PATH) / str(user.id) / str(file_obj.id)
+        storage_dir = Path(safe_join(settings.ZK_STORAGE_PATH, str(user.id), str(file_obj.id)))
         storage_dir.mkdir(parents=True, exist_ok=True)
 
         # Write encrypted chunk
-        chunk_path = storage_dir / f"chunk_{chunk_index}.enc"
+        chunk_path = Path(safe_join(str(storage_dir), f"chunk_{chunk_index}.enc"))
         with open(chunk_path, "wb") as f:
             f.write(chunk_data)
 

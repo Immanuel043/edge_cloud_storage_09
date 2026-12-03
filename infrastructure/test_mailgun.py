@@ -36,7 +36,7 @@ def send_test_email():
     print(f"Domain: {domain}")
     print(f"From: {from_name} <{from_email}>")
     print(f"To: {to_name} <{to_email}>")
-    print(f"API Key: {api_key[:10]}..." if api_key else "NOT SET")
+    print(f"API Key: {'set' if api_key else 'NOT SET'}")
     print("=" * 60)
     
     if not api_key:

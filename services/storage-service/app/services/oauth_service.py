@@ -218,7 +218,7 @@ class OAuthService:
             )
             db.add(user)
             await db.flush()
-            logger.info(f"Created new user from {provider} OAuth: {email}")
+            logger.info(f"Created new user {user.id} from {provider} OAuth")
 
         # Link OAuth account to user
         oauth_account = OAuthAccount(
@@ -237,7 +237,7 @@ class OAuthService:
         await db.commit()
         await db.refresh(user)
 
-        logger.info(f"Linked {provider} OAuth account to user: {email}")
+        logger.info(f"Linked {provider} OAuth account to user {user.id}")
         return user
 
     @staticmethod

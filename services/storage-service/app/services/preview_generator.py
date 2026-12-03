@@ -365,11 +365,17 @@ class PreviewGenerator:
         Timeout is configurable — 30s default, 90s for slow codecs (HEVC/VP9 < 4K).
         """
 
+        def _has_frame(path: str) -> bool:
+            # The output file is pre-created (secure temp file), so "exists" is
+            # not enough: ffmpeg can exit 0 without writing a frame.
+            return os.path.exists(path) and os.path.getsize(path) > 0
+
         def _extract_frame_ffmpeg():
             import subprocess
 
             # Create temp output file
-            output_path = tempfile.mktemp(suffix=".jpg")
+            with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
+                output_path = tmp.name
 
             try:
                 # CRITICAL FIX: Put -ss BEFORE -i for fast seeking
@@ -398,7 +404,7 @@ class PreviewGenerator:
                 result = subprocess.run(cmd, capture_output=True, timeout=timeout, check=False)
 
                 # If failed, check for specific errors
-                if result.returncode != 0 or not os.path.exists(output_path):
+                if result.returncode != 0 or not _has_frame(output_path):
                     stderr_text = result.stderr.decode() if result.stderr else ""
 
                     # Detect moov atom error (video metadata issue)
@@ -417,7 +423,7 @@ class PreviewGenerator:
                     result = subprocess.run(cmd, capture_output=True, timeout=timeout, check=False)
 
                 # If still failed, try without seeking
-                if result.returncode != 0 or not os.path.exists(output_path):
+                if result.returncode != 0 or not _has_frame(output_path):
                     stderr_text_2 = result.stderr.decode() if result.stderr else ""
                     logger.info(
                         f"Second attempt failed (at 0.5s): {stderr_text_2[:200]}. Trying first frame extraction..."
@@ -442,7 +448,7 @@ class PreviewGenerator:
                     result = subprocess.run(cmd, capture_output=True, timeout=timeout, check=False)
 
                     # Check if third attempt succeeded
-                    if result.returncode != 0 or not os.path.exists(output_path):
+                    if result.returncode != 0 or not _has_frame(output_path):
                         stderr_text_3 = result.stderr.decode() if result.stderr else ""
                         error_msg = f"FFmpeg failed all attempts. Last error: {stderr_text_3[:300]}"
                         logger.error(error_msg)

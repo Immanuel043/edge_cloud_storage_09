@@ -19,22 +19,30 @@ const ALLOWED_FILE_EXTENSIONS = [
 
 const MAX_FILE_SIZE = 20 * 1024 * 1024 * 1024; // 20GB
 
+/** Apply `step` until the string stops changing (defeats nested payloads like "<scr<script>ipt>"). */
+const untilStable = (value: string, step: (v: string) => string): string => {
+  let prev: string;
+  let cur = value;
+  do {
+    prev = cur;
+    cur = step(cur);
+  } while (cur !== prev);
+  return cur;
+};
+
 export const sanitizeInput = (input: unknown): unknown => {
   if (typeof input !== 'string') return input;
 
-  // Remove HTML tags and scripts
-  let result = input
-    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
-    .replace(/<[^>]+>/g, '')
-    .replace(/[<>"']/g, '');
+  // Drop tag-like runs, then every remaining angle bracket and quote. With no
+  // '<' or '>' left, no element or attribute can be formed, whatever slipped
+  // past the tag pattern.
+  let result = untilStable(input, (v) => v.replace(/<[^<>]*>/g, ''));
+  result = result.replace(/[<>"']/g, '');
 
-  // Strip javascript:, data:, and vbscript: URL patterns
-  result = result.replace(/javascript\s*:/gi, '');
-  result = result.replace(/data\s*:/gi, '');
-  result = result.replace(/vbscript\s*:/gi, '');
-
-  // Strip HTML event handlers
-  result = result.replace(/\bon\w+\s*=/gi, '');
+  // Strip javascript:, data:, vbscript: URL schemes and inline event handlers.
+  result = untilStable(result, (v) =>
+    v.replace(/(?:javascript|data|vbscript)\s*:/gi, '').replace(/\bon\w+\s*=/gi, ''),
+  );
 
   return result.trim();
 };

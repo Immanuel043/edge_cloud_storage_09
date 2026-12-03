@@ -19,6 +19,7 @@ import { createFileRoutes } from './routes/files';
 import { createUploadRoutes } from './routes/upload';
 import { ShareController } from './controllers/shareController';
 import { requireAuth } from './middleware/auth';
+import { healthLimiter } from './middleware/rateLimit';
 import type { HealthCheckResponse } from './types/api';
 
 const isProduction = process.env.NODE_ENV === 'production';
@@ -82,19 +83,23 @@ let kafkaConnected = false;
 
 // Middleware
 app.use(compression());
+// CSP in every environment. cdnjs serves pdf.js (pinned + SRI in index.html)
+// and its worker.
 app.use(helmet({
-  contentSecurityPolicy: isProduction ? {
+  contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
-      scriptSrc: ["'self'", "'unsafe-inline'", "'unsafe-eval'"],
+      scriptSrc: ["'self'", "'unsafe-inline'", "'unsafe-eval'", "https://cdnjs.cloudflare.com"],
+      workerSrc: ["'self'", "blob:", "https://cdnjs.cloudflare.com"],
       styleSrc: ["'self'", "'unsafe-inline'"],
       imgSrc: ["'self'", "data:", "blob:"],
       connectSrc: ["'self'", "ws:", "wss:"],
       fontSrc: ["'self'"],
       objectSrc: ["'none'"],
       frameSrc: ["'none'"],
+      ...(isProduction ? {} : { upgradeInsecureRequests: null }),
     }
-  } : false,
+  },
 }));
 app.use(cors({
   origin: process.env.FRONTEND_URL || 'http://localhost:3000',
@@ -108,6 +113,20 @@ app.use(express.static('public'));
 const redisStore = new RedisStore({
   client: redisClient,
   prefix: 'session:'
+});
+
+// CSRF defence for the cookie session: browsers always send Origin on
+// cross-site state-changing requests, so reject any that don't come from the
+// frontend. Requests without Origin (same-origin GETs, server-to-server) pass.
+const allowedOrigin = process.env.FRONTEND_URL || 'http://localhost:3000';
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const origin = req.get('origin');
+  if (SAFE_METHODS.has(req.method) || !origin || origin === allowedOrigin) {
+    next();
+    return;
+  }
+  res.status(403).json({ error: 'Cross-origin request blocked' });
 });
 
 const sessionMiddleware = session({
@@ -227,7 +246,7 @@ async function initializeServices(): Promise<void> {
 // Routes
 
 // Health check
-app.get('/health', async (_req: Request, res: Response) => {
+app.get('/health', healthLimiter, async (_req: Request, res: Response) => {
   const checks = {
     postgres: false,
     redis: false,

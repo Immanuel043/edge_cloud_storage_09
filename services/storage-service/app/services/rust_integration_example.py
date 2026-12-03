@@ -36,7 +36,7 @@ def should_use_rust_dataplane(user_id: str) -> bool:
         return False
 
     # Hash-based rollout (deterministic per user)
-    user_hash = int(hashlib.md5(user_id.encode()).hexdigest()[:8], 16)
+    user_hash = int(hashlib.sha256(user_id.encode()).hexdigest()[:8], 16)
     return (user_hash % 100) < RUST_DATAPLANE_ROLLOUT_PERCENTAGE
 
 

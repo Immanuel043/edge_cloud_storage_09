@@ -6,6 +6,7 @@ Admin API for Bandwidth Management
 Endpoints for viewing and managing user/group bandwidth limits.
 """
 
+import logging
 from datetime import datetime, timedelta
 from typing import List, Optional
 
@@ -19,6 +20,8 @@ from ..models.database import User
 from ..services.bandwidth_throttle import bandwidth_throttle_service
 
 router = APIRouter(prefix="/api/v1/admin", tags=["admin"])
+
+logger = logging.getLogger(__name__)
 
 
 # ============================================================================
@@ -402,8 +405,14 @@ async def get_active_streams(
                 }
                 total_streams += count
 
-    except Exception as e:
-        return {"status": "error", "message": str(e), "total_streams": 0, "users": {}}
+    except Exception:
+        logger.warning("admin: failed to read stream counts", exc_info=True)
+        return {
+            "status": "error",
+            "message": "failed to read stream counts",
+            "total_streams": 0,
+            "users": {},
+        }
 
     # Find users at limit
     at_limit = [uid for uid, data in users_streams.items() if data["at_limit"]]
@@ -464,8 +473,11 @@ async def set_bulk_bandwidth_limits(
                 }
             )
 
-        except Exception as e:
-            results.append({"user_id": update.user_id, "status": "error", "message": str(e)})
+        except Exception:
+            logger.warning("admin: bandwidth update failed for %s", update.user_id, exc_info=True)
+            results.append(
+                {"user_id": update.user_id, "status": "error", "message": "update failed"}
+            )
 
     await db.commit()
 

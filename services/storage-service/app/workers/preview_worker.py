@@ -307,10 +307,8 @@ class PreviewWorker:
                             # Check transcoder cache
                             from app.services.video_transcoder import video_transcoder
 
-                            transcoded_path = os.path.join(
-                                video_transcoder.OUTPUT_DIR, f"{file_id}.mp4"
-                            )
-                            if os.path.exists(transcoded_path):
+                            transcoded_path = video_transcoder.cached_path(file_id)
+                            if transcoded_path and os.path.exists(transcoded_path):
                                 logger.info(
                                     f"Using transcoded MP4 for preview: {file_obj.file_name}"
                                 )

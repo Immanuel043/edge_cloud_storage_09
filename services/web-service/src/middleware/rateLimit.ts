@@ -16,6 +16,14 @@ export const authLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+// Health probes poll every few seconds; this only stops floods hitting the DB.
+export const healthLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
 export const uploadLimiter = rateLimit({
   windowMs: 60 * 60 * 1000, // 1 hour
   max: 50, // Limit each IP to 50 uploads per hour

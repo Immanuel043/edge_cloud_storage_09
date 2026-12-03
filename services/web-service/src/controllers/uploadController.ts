@@ -9,6 +9,10 @@ import type { UploadInitRequest, UploadInitResponse, UploadSession, ErrorRespons
 
 const MIME_TYPE_PATTERN = /^[a-z]+\/[a-z0-9.+\-]+$/i;
 
+// Upload ids are server-generated UUIDs; anything else must never reach the
+// storage-service URL (it would let a caller rewrite the request path).
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export class UploadController {
   constructor(
     private storageServiceUrl: string,
@@ -88,6 +92,11 @@ export class UploadController {
     const { uploadId, chunkIndex } = req.params;
     const chunk = req.file;
 
+    if (!UUID_RE.test(uploadId)) {
+      res.status(400).json({ error: 'Invalid upload id' });
+      return;
+    }
+
     // Validate chunkIndex
     const chunkIdx = parseInt(chunkIndex, 10);
     if (!Number.isInteger(chunkIdx) || chunkIdx < 0) {
@@ -124,7 +133,7 @@ export class UploadController {
       });
 
       await axios.post(
-        `${this.storageServiceUrl}/api/v1/upload/chunk/${uploadId}`,
+        `${this.storageServiceUrl}/api/v1/upload/chunk/${encodeURIComponent(uploadId)}`,
         formData,
         {
           headers: {
@@ -195,6 +204,11 @@ export class UploadController {
   ): Promise<void> {
     const { uploadId } = req.params;
 
+    if (!UUID_RE.test(uploadId)) {
+      res.status(400).json({ error: 'Invalid upload id' });
+      return;
+    }
+
     try {
       const sessionData = await this.redisCache.get(`upload:${uploadId}`);
       if (!sessionData) {
@@ -221,7 +235,7 @@ export class UploadController {
 
       // Finalize with storage service
       const response = await axios.post(
-        `${this.storageServiceUrl}/api/v1/upload/complete/${uploadId}`,
+        `${this.storageServiceUrl}/api/v1/upload/complete/${encodeURIComponent(uploadId)}`,
         {
           fileName: session.fileName,
           fileSize: session.fileSize,

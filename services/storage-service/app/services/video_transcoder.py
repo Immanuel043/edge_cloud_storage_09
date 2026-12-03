@@ -16,6 +16,7 @@ from typing import Dict, List, Optional, Tuple
 import aiofiles
 
 from ..config import settings
+from ..utils.safe_paths import UnsafePathError, safe_join
 from .preview_optimizer import _fetch_from_cas, preview_optimizer
 
 logger = logging.getLogger(__name__)
@@ -1128,13 +1129,20 @@ class VideoTranscoder:
         """Get current transcoding progress for a file."""
         return self._progress.get(file_id)
 
+    def cached_path(self, file_id) -> Optional[str]:
+        """Path of the transcoded MP4 for ``file_id``, or None if the id is unsafe."""
+        try:
+            return safe_join(self.OUTPUT_DIR, f"{file_id}.mp4")
+        except UnsafePathError:
+            return None
+
     def is_cached(self, file_id: str) -> bool:
         """Check if transcoded file exists in cache and is complete (not still being written)."""
         # If transcoding is still in progress, file is not ready even if it exists
         if self.is_inflight(file_id):
             return False
-        target_path = os.path.join(self.OUTPUT_DIR, f"{file_id}.mp4")
-        return os.path.exists(target_path)
+        target_path = self.cached_path(file_id)
+        return target_path is not None and os.path.exists(target_path)
 
     def is_inflight(self, file_id: str) -> bool:
         """Check if a transcoding task is currently running for this file."""

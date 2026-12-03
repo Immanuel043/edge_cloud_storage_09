@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update, func
 
 from app.config import settings
+from app.utils.safe_paths import UnsafePathError, safe_join
 from app.database import get_db
 from app.dependencies import get_current_zk_user
 from app.services.bandwidth_throttle import bandwidth_throttle_service
@@ -552,8 +553,14 @@ async def download_chunk(
         )
 
     # Get chunk path - use ZK-specific isolated path
-    storage_dir = Path(settings.ZK_STORAGE_PATH) / str(user.id) / str(file_obj.id)
-    chunk_path = storage_dir / f"chunk_{chunk_index}.enc"
+    try:
+        chunk_path = Path(
+            safe_join(
+                settings.ZK_STORAGE_PATH, str(user.id), str(file_obj.id), f"chunk_{chunk_index}.enc"
+            )
+        )
+    except UnsafePathError:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid chunk")
 
     if not chunk_path.exists():
         raise HTTPException(

@@ -249,7 +249,9 @@ interface PDFViewport {
 }
 
 interface PDFLib {
-  getDocument(params: { data: ArrayBuffer }): { promise: Promise<PDFDocumentProxy> };
+  getDocument(params: { data: ArrayBuffer; isEvalSupported?: boolean }): {
+    promise: Promise<PDFDocumentProxy>;
+  };
 }
 
 declare global {
@@ -271,7 +273,9 @@ async function generatePdfThumbnail(file: File): Promise<ThumbnailData | null> {
 
   try {
     const arrayBuffer = await file.arrayBuffer();
-    const pdf = await window.pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+    // isEvalSupported: false blocks CVE-2024-4367 (code execution via crafted fonts).
+    const pdf = await window.pdfjsLib.getDocument({ data: arrayBuffer, isEvalSupported: false })
+      .promise;
     const page = await pdf.getPage(1);
 
     const viewport = page.getViewport({ scale: 1 });

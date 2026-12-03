@@ -74,6 +74,7 @@ from ..utils.chunk_lifecycle import acquire_chunk_hold, release_chunk_hold
 from ..utils.compression import decompressor
 from ..utils.file_streaming import _read_all_bytes
 from ..utils.rate_limiter_v2 import RateLimitConfig, create_rate_limiter
+from ..utils.safe_paths import UnsafePathError, safe_join
 from .background_deduplication import background_dedup_service
 
 router = APIRouter(prefix="/api/v1/upload", tags=["upload"])
@@ -142,10 +143,13 @@ def _cleanup_rust_chunk(file_id: str, chunk_index: int):
     Rust writes to: {STORAGE_ROOT}/files/{file_id}/chunks/chunk-{index:010}.enc
     This removes the chunk and any empty parent directories left behind.
     """
-    storage_root = settings.STORAGE_ROOT
-    chunk_path = os.path.join(
-        storage_root, "files", file_id, "chunks", f"chunk-{chunk_index:010}.enc"
-    )
+    try:
+        chunk_path = safe_join(
+            settings.STORAGE_ROOT, "files", file_id, "chunks", f"chunk-{chunk_index:010}.enc"
+        )
+    except UnsafePathError:
+        logger.warning("Refusing to clean up chunk for unsafe file id")
+        return
     try:
         if os.path.exists(chunk_path):
             os.remove(chunk_path)
@@ -166,8 +170,11 @@ def _cleanup_rust_file(file_id: str):
 
     Removes the entire {STORAGE_ROOT}/files/{file_id}/ directory tree.
     """
-    storage_root = settings.STORAGE_ROOT
-    file_dir = os.path.join(storage_root, "files", file_id)
+    try:
+        file_dir = safe_join(settings.STORAGE_ROOT, "files", file_id)
+    except UnsafePathError:
+        logger.warning("Refusing to clean up files for unsafe file id")
+        return
     try:
         if os.path.isdir(file_dir):
             import shutil
@@ -479,11 +486,14 @@ async def upload_chunk(
         # Prepare storage path
         storage_tier = "cache"
         shard = f"{upload_id[:2]}"
-        storage_dir = f"/app/storage/{storage_tier}/{shard}"
+        try:
+            storage_dir = safe_join("/app/storage", storage_tier, shard)
+            storage_path = safe_join(storage_dir, f"{upload_id}_chunk_{chunk_index}.enc")
+        except UnsafePathError:
+            raise HTTPException(status_code=400, detail="Invalid upload id")
 
         # Non-blocking directory creation
         await asyncio.to_thread(os.makedirs, storage_dir, exist_ok=True)
-        storage_path = f"{storage_dir}/{upload_id}_chunk_{chunk_index}.enc"
 
         # Read chunk data
         chunk_data = await chunk.read()

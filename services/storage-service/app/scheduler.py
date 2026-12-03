@@ -66,7 +66,12 @@ async def main():
             logger.info(f"\n{'='*80}")
             logger.info(f"✅ Notification check #{iteration} completed")
             logger.info(f"Duration: {duration:.2f} seconds")
-            logger.info(f"Results: {result}")
+            logger.info(
+                "Results: sent=%s failed=%s total=%s",
+                result.get("sent"),
+                result.get("failed"),
+                result.get("total_subscriptions"),
+            )
             logger.info(f"{'='*80}\n")
 
         except Exception as e:

@@ -75,7 +75,7 @@ async def database_health(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
         return {
             "status": "unhealthy",
             "timestamp": datetime.now(timezone.utc).isoformat(),
-            "error": str(e),
+            "error": "check failed; see server logs",
         }
 
 
@@ -117,7 +117,7 @@ async def system_health() -> Dict[str, Any]:
         }
     except Exception as e:
         logger.error("system_health_check_failed", error=str(e))
-        return {"status": "error", "error": str(e)}
+        return {"status": "error", "error": "check failed; see server logs"}
 
 
 @router.get("/redis")
@@ -145,7 +145,7 @@ async def redis_health() -> Dict[str, Any]:
         }
     except Exception as e:
         logger.error("redis_health_check_failed", error=str(e))
-        return {"status": "unhealthy", "error": str(e)}
+        return {"status": "unhealthy", "error": "check failed; see server logs"}
 
 
 @router.get("/detailed")

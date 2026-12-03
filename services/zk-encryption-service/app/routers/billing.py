@@ -643,7 +643,7 @@ async def create_payment(
         plan_id_field = f"razorpay_plan_id_{request.billing_cycle}" if request.billing_cycle != "six_months" else "razorpay_plan_id_six_months"
         plan_id = getattr(plan, plan_id_field, None)
         if not plan_id:
-            logger.info(f"No Razorpay plan ID for {request.billing_cycle}; using order-based payment")
+            logger.info("No Razorpay plan ID for this billing cycle; using order-based payment")
     elif request.payment_gateway == 'stripe':
         plan_id_field = f"stripe_price_id_{request.billing_cycle}" if request.billing_cycle != "six_months" else "stripe_price_id_six_months"
         plan_id = getattr(plan, plan_id_field, None)

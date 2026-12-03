@@ -8,6 +8,7 @@ query performance, and system resources.
 """
 
 import asyncio
+import logging
 import os
 import time
 from datetime import datetime
@@ -20,6 +21,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..database import engine, get_db, get_redis
 from ..middleware.db_performance import get_all_endpoint_stats, get_query_stats, get_slow_queries
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/health", tags=["health"])
 
@@ -117,11 +120,12 @@ async def database_health(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
             "query_performance": query_performance,
         }
 
-    except Exception as e:
+    except Exception:
+        logger.warning("health: database check failed", exc_info=True)
         return {
             "status": "unhealthy",
             "timestamp": datetime.utcnow().isoformat(),
-            "error": str(e),
+            "error": "check failed; see server logs",
             "connection_pool": {
                 "size": pool.size(),
                 "checked_in": pool.checkedin(),
@@ -249,8 +253,9 @@ async def get_database_stats(db: AsyncSession = Depends(get_db)) -> Dict[str, An
             "query_performance": get_all_endpoint_stats(),
         }
 
-    except Exception as e:
-        return {"error": str(e), "status": "failed to retrieve stats"}
+    except Exception:
+        logger.warning("health: stats query failed", exc_info=True)
+        return {"error": "check failed; see server logs", "status": "failed to retrieve stats"}
 
 
 @router.get("/system")
@@ -316,8 +321,9 @@ async def system_health() -> Dict[str, Any]:
             },
         }
 
-    except Exception as e:
-        return {"status": "error", "error": str(e)}
+    except Exception:
+        logger.warning("health: system check failed", exc_info=True)
+        return {"status": "error", "error": "check failed; see server logs"}
 
 
 @router.get("/redis")
@@ -359,8 +365,9 @@ async def redis_health() -> Dict[str, Any]:
             "keyspace": info.get("db0"),
         }
 
-    except Exception as e:
-        return {"status": "unhealthy", "error": str(e)}
+    except Exception:
+        logger.warning("health: redis check failed", exc_info=True)
+        return {"status": "unhealthy", "error": "check failed; see server logs"}
 
 
 def format_bytes(bytes_value: int) -> str:

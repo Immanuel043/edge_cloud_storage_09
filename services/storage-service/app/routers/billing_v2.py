@@ -953,9 +953,7 @@ async def create_payment(
         plan_id = getattr(plan, plan_id_field, None)
         # Razorpay: plan_id is optional — uses order-based one-time payment when absent
         if not plan_id:
-            logger.info(
-                f"No Razorpay plan ID for {payment_request.billing_cycle}; using order-based payment"
-            )
+            logger.info("No Razorpay plan ID for this billing cycle; using order-based payment")
     elif payment_request.payment_gateway == "stripe":
         plan_id_field = (
             f"stripe_price_id_{payment_request.billing_cycle}"

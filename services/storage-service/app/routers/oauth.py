@@ -1,6 +1,7 @@
 """OAuth authentication endpoints for social login"""
 
 import logging
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -11,6 +12,15 @@ from ..dependencies import get_current_user, get_db
 from ..models.database import User
 from ..services.auth import auth_service
 from ..services.oauth_service import oauth, oauth_service
+
+# Map the URL segment onto a constant so only known names ever reach getattr()
+# or the redirect URL.
+_PROVIDERS = {"google": "google", "github": "github", "microsoft": "microsoft"}
+
+
+def _frontend_redirect(path: str, **params: str) -> RedirectResponse:
+    return RedirectResponse(url=f"{settings.FRONTEND_URL}{path}?{urlencode(params)}")
+
 
 router = APIRouter(prefix="/api/v1/auth/oauth", tags=["oauth"])
 logger = logging.getLogger(__name__)
@@ -75,6 +85,11 @@ async def oauth_callback(provider: str, request: Request, db: AsyncSession = Dep
     Returns:
         Redirect to frontend with access token
     """
+    known = _PROVIDERS.get(provider)
+    if known is None:
+        raise HTTPException(status_code=400, detail="Unsupported OAuth provider")
+    provider = known
+
     try:
         # Get OAuth client
         oauth_client = getattr(oauth, provider)
@@ -85,8 +100,8 @@ async def oauth_callback(provider: str, request: Request, db: AsyncSession = Dep
         except Exception as e:
             logger.error(f"Failed to get {provider} access token: {str(e)}")
             # Redirect to frontend with error
-            return RedirectResponse(
-                url=f"{settings.FRONTEND_URL}/auth/error?message=Authentication failed&provider={provider}"
+            return _frontend_redirect(
+                "/auth/error", message="Authentication failed", provider=provider
             )
 
         # Get user info from OAuth provider
@@ -103,21 +118,21 @@ async def oauth_callback(provider: str, request: Request, db: AsyncSession = Dep
         access_token = auth_service.create_access_token(data={"sub": str(user.id)})
         refresh_token = auth_service.create_refresh_token(data={"sub": str(user.id)})
 
-        logger.info(f"Successfully authenticated user {user.email} via {provider}")
+        logger.info(f"Successfully authenticated user {user.id} via {provider}")
 
         # Redirect to frontend with tokens
-        frontend_url = settings.FRONTEND_URL
-        return RedirectResponse(
-            url=f"{frontend_url}/auth/callback?access_token={access_token}&refresh_token={refresh_token}&provider={provider}"
+        return _frontend_redirect(
+            "/auth/callback",
+            access_token=access_token,
+            refresh_token=refresh_token,
+            provider=provider,
         )
 
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error in {provider} OAuth callback: {str(e)}", exc_info=True)
-        return RedirectResponse(
-            url=f"{settings.FRONTEND_URL}/auth/error?message=Authentication error&provider={provider}"
-        )
+        return _frontend_redirect("/auth/error", message="Authentication error", provider=provider)
 
 
 @router.post("/{provider}/link")

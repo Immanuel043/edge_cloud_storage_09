@@ -1,5 +1,6 @@
 # services/storage-service/app/main.py
 import asyncio
+import logging
 import os
 from contextlib import asynccontextmanager
 
@@ -57,6 +58,9 @@ from .workers.video_processing_worker import VideoProcessingWorker
 
 # Initialize video processing worker
 video_processing_worker = VideoProcessingWorker()
+
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -616,8 +620,9 @@ async def health_check():
         async with engine.connect() as conn:
             await conn.execute(text("SELECT 1"))
         health_status["checks"]["database"] = "healthy"
-    except Exception as e:
-        health_status["checks"]["database"] = f"unhealthy: {str(e)}"
+    except Exception:
+        logger.warning("health: database check failed", exc_info=True)
+        health_status["checks"]["database"] = "unhealthy"
         health_status["status"] = "degraded"
 
     # Redis check
@@ -625,8 +630,9 @@ async def health_check():
         redis = await get_redis()
         await redis.ping()
         health_status["checks"]["redis"] = "healthy"
-    except Exception as e:
-        health_status["checks"]["redis"] = f"unhealthy: {str(e)}"
+    except Exception:
+        logger.warning("health: redis check failed", exc_info=True)
+        health_status["checks"]["redis"] = "unhealthy"
         health_status["status"] = "degraded"
 
     # Background services check (safely check for worker_task attribute)
@@ -722,8 +728,9 @@ async def ready_check():
         redis = await get_redis()
         await redis.ping()
         return {"ready": True}
-    except Exception as e:
-        return JSONResponse(status_code=503, content={"ready": False, "error": str(e)})
+    except Exception:
+        logger.warning("readiness check failed", exc_info=True)
+        return JSONResponse(status_code=503, content={"ready": False})
 
 
 @app.get("/api/v1/live", tags=["Health"])
