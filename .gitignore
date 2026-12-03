@@ -52,6 +52,7 @@ Thumbs.db
 
 # Storage & Data
 /storage/
+services/*/storage/
 *.db
 *.sqlite
 *.sqlite3
