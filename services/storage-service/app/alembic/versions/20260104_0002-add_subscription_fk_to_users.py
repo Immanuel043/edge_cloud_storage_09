@@ -39,10 +39,12 @@ def upgrade():
     op.create_index("idx_users_current_subscription", "users", ["current_subscription_id"])
 
     # Add comment to plan_type column (deprecation notice)
-    op.execute("""
+    op.execute(
+        """
         COMMENT ON COLUMN users.plan_type IS 
         'DEPRECATED: Use current_subscription_id instead. Kept for backward compatibility during migration.'
-    """)
+    """
+    )
 
     print("✅ Added current_subscription_id FK to users table")
 

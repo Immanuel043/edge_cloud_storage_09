@@ -36,7 +36,6 @@ from ..config import settings
 from ..database import get_redis
 from ..dependencies import get_current_user, get_db, get_plan_quota, log_activity
 from ..models.database import FileVersion, Object, User
-from ..utils.file_streaming import _read_all_bytes
 from ..models.schemas import UploadInitResponse, UploadStatusResponse
 from ..monitoring.metrics import (
     active_uploads,
@@ -73,6 +72,7 @@ from ..services.virus_scanner import VirusScanResult, get_virus_scanner
 from ..utils.cache import cached
 from ..utils.chunk_lifecycle import acquire_chunk_hold, release_chunk_hold
 from ..utils.compression import decompressor
+from ..utils.file_streaming import _read_all_bytes
 from ..utils.rate_limiter_v2 import RateLimitConfig, create_rate_limiter
 from .background_deduplication import background_dedup_service
 
@@ -2069,9 +2069,7 @@ async def run_video_optimization(
                     # Commit to database
                     await db.commit()
 
-                    logger.info(
-                        f"🎬 Video optimization completed and metadata updated: {file_name}"
-                    )
+                    logger.info(f"🎬 Video optimization completed and metadata updated: {file_name}")
 
                 elif result["success"] and not result["optimized"]:
                     logger.info(f"ℹ️  Video already optimized: {file_name}")

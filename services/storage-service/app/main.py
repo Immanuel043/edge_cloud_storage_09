@@ -50,9 +50,9 @@ from .services.cold_storage_tiering import cold_storage_service  # ENABLED
 from .services.search_service import search_service
 from .workers.backup_worker import backup_worker
 from .workers.orphan_cleanup_worker import orphan_cleanup_worker
-from .workers.storage_reconcile_worker import storage_reconcile_worker
 from .workers.quota_prediction_worker import quota_prediction_worker
 from .workers.storage_optimization_worker import storage_optimization_worker
+from .workers.storage_reconcile_worker import storage_reconcile_worker
 from .workers.video_processing_worker import VideoProcessingWorker
 
 # Initialize video processing worker
@@ -270,7 +270,9 @@ async def lifespan(app: FastAPI):
             try:
                 await background_dedup_service.stop()
                 await background_dedup_service.start(consumer_mode=True)
-                print("Background deduplication service upgraded to consumer mode (WORKER_MODE=all)")
+                print(
+                    "Background deduplication service upgraded to consumer mode (WORKER_MODE=all)"
+                )
             except Exception as e:
                 print(f"Failed to start dedup consumer: {e}")
 
@@ -460,13 +462,9 @@ except Exception as e:
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
-from .utils.rate_limiter import (
-    limiter,
-)
+from .utils.rate_limiter import limiter
 from .utils.rate_limiter import rate_limit_exceeded_handler as custom_rate_limit_handler
-from .utils.rate_limiter import (
-    share_limiter,
-)
+from .utils.rate_limiter import share_limiter
 
 app.state.limiter = limiter
 app.state.share_limiter = share_limiter

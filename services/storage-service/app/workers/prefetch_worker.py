@@ -89,12 +89,16 @@ class PrefetchWorker:
         async with async_session() as db:
             try:
                 # Get active users (accessed files in last 7 days)
-                result = await db.execute(text("""
+                result = await db.execute(
+                    text(
+                        """
                     SELECT DISTINCT user_id
                     FROM file_access_log
                     WHERE accessed_at > NOW() - INTERVAL '7 days'
                     LIMIT 100
-                """))
+                """
+                    )
+                )
 
                 active_users = [row.user_id for row in result.fetchall()]
 
@@ -132,7 +136,8 @@ class PrefetchWorker:
             # Store as prefetch candidates
             for pred in high_confidence:
                 await db.execute(
-                    text("""
+                    text(
+                        """
                     INSERT INTO prefetch_candidates
                         (user_id, file_id, prediction_confidence, prediction_method, predicted_at, expires_at)
                     VALUES
@@ -143,7 +148,8 @@ class PrefetchWorker:
                         prediction_method = EXCLUDED.prediction_method,
                         predicted_at = NOW(),
                         expires_at = NOW() + INTERVAL '24 hours'
-                """),
+                """
+                    ),
                     {
                         "user_id": user_id,
                         "file_id": pred["file_id"],
@@ -186,13 +192,15 @@ class PrefetchWorker:
             if success:
                 # Mark as prefetched
                 await db.execute(
-                    text("""
+                    text(
+                        """
                     UPDATE prefetch_candidates
                     SET prefetched = true,
                         prefetched_at = NOW()
                     WHERE user_id = :user_id
                       AND file_id = :file_id
-                """),
+                """
+                    ),
                     {"user_id": user_id, "file_id": file_id},
                 )
 
@@ -207,11 +215,15 @@ class PrefetchWorker:
         """
         try:
             # Delete expired candidates
-            result = await db.execute(text("""
+            result = await db.execute(
+                text(
+                    """
                 DELETE FROM prefetch_candidates
                 WHERE expires_at < NOW()
                 RETURNING id
-            """))
+            """
+                )
+            )
 
             deleted_count = len(result.fetchall())
 
@@ -233,7 +245,8 @@ class PrefetchWorker:
         try:
             # Check if this file was predicted
             result = await db.execute(
-                text("""
+                text(
+                    """
                 UPDATE prefetch_candidates
                 SET accessed_after_prefetch = true
                 WHERE user_id = :user_id
@@ -241,7 +254,8 @@ class PrefetchWorker:
                   AND prefetched = true
                   AND predicted_at > NOW() - INTERVAL '24 hours'
                 RETURNING id
-            """),
+            """
+                ),
                 {"user_id": user_id, "file_id": file_id},
             )
 
@@ -261,7 +275,9 @@ class PrefetchWorker:
         Get prediction accuracy statistics
         """
         try:
-            result = await db.execute(text("""
+            result = await db.execute(
+                text(
+                    """
                 SELECT
                     COUNT(*) FILTER (WHERE prefetched) as total_prefetched,
                     COUNT(*) FILTER (WHERE accessed_after_prefetch) as accurate_predictions,
@@ -272,7 +288,9 @@ class PrefetchWorker:
                     ) as accuracy_percentage
                 FROM prefetch_candidates
                 WHERE predicted_at > NOW() - INTERVAL '30 days'
-            """))
+            """
+                )
+            )
 
             stats = result.first()
 

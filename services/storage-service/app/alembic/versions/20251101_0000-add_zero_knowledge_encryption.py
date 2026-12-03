@@ -52,13 +52,15 @@ def upgrade():
     )
 
     # Insert default tiers
-    op.execute("""
+    op.execute(
+        """
         INSERT INTO subscription_tiers (name, display_name, price_monthly, price_yearly, storage_quota_bytes, features, sort_order) VALUES
         ('free', 'Free', 0.00, 0.00, 10737418240, '{"zk_encryption": false, "hardware_keys": false, "priority_support": false}', 1),
         ('pro', 'Pro', 9.99, 99.00, 107374182400, '{"zk_encryption": true, "hardware_keys": false, "priority_support": true, "recovery_phrase": true}', 2),
         ('premium', 'Premium', 19.99, 199.00, 1099511627776, '{"zk_encryption": true, "hardware_keys": true, "priority_support": true, "recovery_phrase": true, "social_recovery": true, "version_history": true}', 3),
         ('enterprise', 'Enterprise', 49.00, 490.00, -1, '{"zk_encryption": true, "hardware_keys": true, "priority_support": true, "recovery_phrase": true, "social_recovery": true, "version_history": true, "sso": true, "admin_dashboard": true, "sla": true}', 4)
-    """)
+    """
+    )
 
     # ========== USER SUBSCRIPTIONS TABLE ==========
     op.create_table(

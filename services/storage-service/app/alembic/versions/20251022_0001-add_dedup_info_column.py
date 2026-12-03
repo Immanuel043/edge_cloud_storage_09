@@ -20,7 +20,8 @@ depends_on = None
 def upgrade():
     """Add dedup_info column to objects table."""
     # Add dedup_info column if it doesn't exist
-    op.execute("""
+    op.execute(
+        """
         DO $$
         BEGIN
             IF NOT EXISTS (
@@ -30,7 +31,8 @@ def upgrade():
                 ALTER TABLE objects ADD COLUMN dedup_info JSON;
             END IF;
         END $$;
-    """)
+    """
+    )
 
 
 def downgrade():

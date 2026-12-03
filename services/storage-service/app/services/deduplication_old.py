@@ -211,12 +211,14 @@ class DeduplicationService:
                 from sqlalchemy import text
 
                 await db.execute(
-                    text("""
+                    text(
+                        """
                         UPDATE content_blocks
                         SET reference_count = reference_count + 1
                         WHERE block_hash = :hash
                         LIMIT 1
-                    """),
+                    """
+                    ),
                     {"hash": block["hash"]},
                 )
 
@@ -313,12 +315,16 @@ class DeduplicationService:
         from sqlalchemy import delete, text
 
         # Find unreferenced blocks (where total reference count is 0)
-        result = await db.execute(text("""
+        result = await db.execute(
+            text(
+                """
                 SELECT block_hash
                 FROM content_blocks
                 GROUP BY block_hash
                 HAVING SUM(reference_count) = 0
-            """))
+            """
+            )
+        )
 
         unreferenced = [row[0] for row in result.fetchall()]
 

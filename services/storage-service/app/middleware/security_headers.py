@@ -36,9 +36,9 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 
         # 1. HSTS - Force HTTPS (only in production)
         if settings.ENABLE_HTTPS or settings.is_production:
-            response.headers["Strict-Transport-Security"] = (
-                "max-age=31536000; includeSubDomains; preload"
-            )
+            response.headers[
+                "Strict-Transport-Security"
+            ] = "max-age=31536000; includeSubDomains; preload"
             logger.debug("HSTS header set")
 
         # 2. X-Content-Type-Options - Prevent MIME type sniffing

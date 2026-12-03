@@ -33,7 +33,8 @@ async def get_dedup_analytics(
 
     # Get real statistics based on unique blocks via file_block_mappings
     result = await db.execute(
-        text("""
+        text(
+            """
         WITH file_stats AS (
             SELECT
                 COUNT(DISTINCT o.id) as file_count,
@@ -79,7 +80,8 @@ async def get_dedup_analytics(
             a.avg_refs,
             COALESCE(b.physical_size, 0) as physical_size
         FROM file_stats f, block_stats b, avg_refs a
-    """),
+    """
+        ),
         {"user_id": str(current_user.id)},
     )
 
@@ -135,7 +137,8 @@ async def get_storage_savings(
 
     # Use actual block sizes via file_block_mappings
     result = await db.execute(
-        text("""
+        text(
+            """
         WITH file_stats AS (
             SELECT
                 COUNT(DISTINCT o.id) as file_count,
@@ -170,7 +173,8 @@ async def get_storage_savings(
                 ELSE 0
             END as savings_percentage
         FROM file_stats f, block_stats b
-    """),
+    """
+        ),
         {"user_id": str(current_user.id)},
     )
 
@@ -294,12 +298,16 @@ async def check_dangling_references(
     if current_user.plan_type != "admin" and current_user.email not in allowed_emails:
         raise HTTPException(403, f"Access denied for {current_user.email}")
 
-    result = await db.execute(text("""
+    result = await db.execute(
+        text(
+            """
         SELECT cb.id, cb.block_hash, cb.block_size, cb.created_at
         FROM content_blocks cb
         LEFT JOIN file_block_mappings fbm ON fbm.block_id = cb.id
         WHERE fbm.id IS NULL
-    """))
+    """
+        )
+    )
     rows = result.fetchall()
     return {
         "orphan_count": len(rows),
@@ -331,7 +339,8 @@ async def get_detailed_analytics(
 
     # Get classification breakdown from dedup_info JSON field
     classification_stats = await db.execute(
-        text("""
+        text(
+            """
         SELECT
             COUNT(*) FILTER (WHERE dedup_info->>'classification_mode' = 'skip') as skipped,
             COUNT(*) FILTER (WHERE dedup_info->>'classification_mode' = 'inline') as inline,
@@ -341,7 +350,8 @@ async def get_detailed_analytics(
         FROM objects
         WHERE user_id = :user_id
         AND is_deleted = false
-    """),
+    """
+        ),
         {"user_id": str(current_user.id)},
     )
 
@@ -349,7 +359,8 @@ async def get_detailed_analytics(
 
     # Get skip reason breakdown
     skip_reasons = await db.execute(
-        text("""
+        text(
+            """
         SELECT
             dedup_info->>'classification_reason' as reason,
             COUNT(*) as count,
@@ -361,13 +372,15 @@ async def get_detailed_analytics(
         GROUP BY dedup_info->>'classification_reason'
         ORDER BY count DESC
         LIMIT 10
-    """),
+    """
+        ),
         {"user_id": str(current_user.id)},
     )
 
     # Get top duplicate blocks (by mapping count)
     top_duplicates = await db.execute(
-        text("""
+        text(
+            """
         SELECT
             cb.block_hash,
             cb.block_size,
@@ -382,7 +395,8 @@ async def get_detailed_analytics(
         HAVING COUNT(fbm.id) > 1
         ORDER BY bytes_saved DESC
         LIMIT 10
-    """),
+    """
+        ),
         {"user_id": str(current_user.id)},
     )
 
@@ -422,7 +436,8 @@ async def get_efficiency_breakdown(
 
     # Get dedup efficiency by extension
     by_extension = await db.execute(
-        text("""
+        text(
+            """
         WITH file_extensions AS (
             SELECT
                 LOWER(substring(file_name from '\\.([^.]+)$')) as ext,
@@ -446,13 +461,15 @@ async def get_efficiency_breakdown(
         HAVING COUNT(*) >= 2  -- At least 2 files
         ORDER BY total_saved DESC
         LIMIT 15
-    """),
+    """
+        ),
         {"user_id": str(current_user.id)},
     )
 
     # Get dedup efficiency by size band
     by_size = await db.execute(
-        text("""
+        text(
+            """
         WITH size_bands AS (
             SELECT
                 CASE
@@ -484,7 +501,8 @@ async def get_efficiency_breakdown(
                 WHEN '100MB-1GB' THEN 3
                 ELSE 4
             END
-    """),
+    """
+        ),
         {"user_id": str(current_user.id)},
     )
 
@@ -591,7 +609,8 @@ async def check_dedup_consistency(
 ):
     """Compare chunk_info block hashes vs file_block_mappings for each content_addressed file."""
     mismatches = await db.execute(
-        text("""
+        text(
+            """
         WITH chunk_info_hashes AS (
             SELECT o.id AS file_id, o.file_name,
                    COALESCE(array_agg(DISTINCT b.val->>'hash' ORDER BY b.val->>'hash'), '{}') AS ci_hashes
@@ -619,7 +638,8 @@ async def check_dedup_consistency(
         FROM chunk_info_hashes ci
         LEFT JOIN mapping_hashes m ON m.file_id = ci.file_id
         WHERE ci.ci_hashes != COALESCE(m.m_hashes, '{}')
-    """),
+    """
+        ),
         {"user_id": str(current_user.id)},
     )
     rows = mismatches.fetchall()

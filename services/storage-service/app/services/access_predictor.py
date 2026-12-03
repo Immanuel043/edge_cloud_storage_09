@@ -50,12 +50,14 @@ class AccessPredictor:
         """
         try:
             await db.execute(
-                text("""
+                text(
+                    """
                 INSERT INTO file_access_log
                     (user_id, file_id, access_type, session_id, access_duration_ms, accessed_at)
                 VALUES
                     (:user_id, :file_id, :access_type, :session_id, :duration_ms, NOW())
-            """),
+            """
+                ),
                 {
                     "user_id": user_id,
                     "file_id": file_id,
@@ -87,7 +89,8 @@ class AccessPredictor:
 
         # Get previous file in this session
         result = await db.execute(
-            text("""
+            text(
+                """
             SELECT file_id
             FROM file_access_log
             WHERE user_id = :user_id
@@ -95,7 +98,8 @@ class AccessPredictor:
               AND file_id != :current_file
             ORDER BY accessed_at DESC
             LIMIT 1
-        """),
+        """
+            ),
             {"user_id": user_id, "session_id": session_id, "current_file": current_file_id},
         )
 
@@ -106,7 +110,8 @@ class AccessPredictor:
 
         # Insert or update sequence
         await db.execute(
-            text("""
+            text(
+                """
             INSERT INTO file_access_sequences
                 (user_id, file_from, file_to, sequence_count, last_seen)
             VALUES
@@ -115,7 +120,8 @@ class AccessPredictor:
             DO UPDATE SET
                 sequence_count = file_access_sequences.sequence_count + 1,
                 last_seen = NOW()
-        """),
+        """
+            ),
             {"user_id": user_id, "file_from": previous_file, "file_to": current_file_id},
         )
 
@@ -159,7 +165,8 @@ class AccessPredictor:
         if not current_file_id:
             # No current file - predict most frequently accessed files
             result = await db.execute(
-                text("""
+                text(
+                    """
                 SELECT
                     file_id,
                     COUNT(*) as access_count
@@ -169,7 +176,8 @@ class AccessPredictor:
                 GROUP BY file_id
                 ORDER BY access_count DESC
                 LIMIT :max_predictions
-            """),
+            """
+                ),
                 {"user_id": user_id, "max_predictions": self.max_predictions},
             )
 
@@ -187,7 +195,8 @@ class AccessPredictor:
 
         # Predict based on access sequences
         result = await db.execute(
-            text("""
+            text(
+                """
             SELECT
                 fas.file_to,
                 fas.sequence_count,
@@ -200,7 +209,8 @@ class AccessPredictor:
               AND fas.probability >= :min_confidence
             ORDER BY fas.probability DESC
             LIMIT :max_predictions
-        """),
+        """
+            ),
             {
                 "user_id": user_id,
                 "current_file": current_file_id,
@@ -228,7 +238,8 @@ class AccessPredictor:
         """
         # Get current hour and day of week
         result = await db.execute(
-            text("""
+            text(
+                """
             WITH current_time AS (
                 SELECT
                     EXTRACT(HOUR FROM NOW()) as current_hour,
@@ -260,7 +271,8 @@ class AccessPredictor:
                     WHERE fal2.user_id = :user_id
                 )) as confidence
             FROM similar_access
-        """),
+        """
+            ),
             {"user_id": user_id, "max_predictions": self.max_predictions},
         )
 
@@ -322,9 +334,13 @@ class AccessPredictor:
         try:
             logger.info("Updating access sequence probabilities...")
 
-            await db.execute(text("""
+            await db.execute(
+                text(
+                    """
                 SELECT update_access_sequence_probabilities()
-            """))
+            """
+                )
+            )
 
             await db.commit()
 

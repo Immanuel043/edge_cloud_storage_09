@@ -62,7 +62,9 @@ class BatchedDeduplicationWriter:
         # backend could be handed this client on the next acquire. All batch
         # loops below run inside the same transaction, so the staging table
         # persists across them as expected.
-        await db.execute(text("""
+        await db.execute(
+            text(
+                """
             CREATE TEMP TABLE IF NOT EXISTS chunk_staging (
                 block_hash VARCHAR(64),
                 file_id UUID,
@@ -70,7 +72,9 @@ class BatchedDeduplicationWriter:
                 block_offset BIGINT,
                 block_index INTEGER
             ) ON COMMIT DROP
-        """))
+        """
+            )
+        )
 
         for batch_idx in range(0, len(chunks), self.BATCH_SIZE):
             batch = chunks[batch_idx : batch_idx + self.BATCH_SIZE]
@@ -91,30 +95,40 @@ class BatchedDeduplicationWriter:
                 for c in batch
             ]
             await db.execute(
-                text("""
+                text(
+                    """
                     INSERT INTO chunk_staging (block_hash, file_id, block_size, block_offset, block_index)
                     VALUES (:block_hash, :file_id, :block_size, :block_offset, :block_index)
-                """),
+                """
+                ),
                 values,
             )
 
             # Merge blocks (no file_id, no reference_count)
-            await db.execute(text("""
+            await db.execute(
+                text(
+                    """
                 INSERT INTO content_blocks (id, block_hash, block_size, created_at)
                 SELECT gen_random_uuid(), block_hash, block_size, CURRENT_TIMESTAMP
                 FROM chunk_staging
                 GROUP BY block_hash, block_size
                 ON CONFLICT (block_hash) DO NOTHING
-            """))
+            """
+                )
+            )
 
             # Create file-to-block mappings
-            await db.execute(text("""
+            await db.execute(
+                text(
+                    """
                 INSERT INTO file_block_mappings (id, file_id, block_id, block_offset, block_index)
                 SELECT gen_random_uuid(), cs.file_id, cb.id, cs.block_offset, cs.block_index
                 FROM chunk_staging cs
                 JOIN content_blocks cb ON cb.block_hash = cs.block_hash
                 ON CONFLICT (file_id, block_index) DO NOTHING
-            """))
+            """
+                )
+            )
 
             total_stored += len(batch)
 

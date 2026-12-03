@@ -22,10 +22,12 @@ depends_on = None
 def upgrade():
     # user_subscriptions may already exist from 20251101_0000 with tier_id only.
     # Ensure plan_id exists for the migrate_existing_subscriptions step.
-    op.execute("""
+    op.execute(
+        """
         ALTER TABLE user_subscriptions
         ADD COLUMN IF NOT EXISTS plan_id UUID REFERENCES subscription_plans(id)
-    """)
+    """
+    )
 
 
 def downgrade():

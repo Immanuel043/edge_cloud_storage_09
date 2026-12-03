@@ -73,10 +73,12 @@ def upgrade():
 
     # Enable fast full-text search on file names using trigrams
     # Used in: search, autocomplete, file_finder
-    op.execute("""
+    op.execute(
+        """
         CREATE INDEX IF NOT EXISTS idx_files_name_trgm
         ON objects USING gin(file_name gin_trgm_ops)
-    """)
+    """
+    )
 
     # Optimize storage tier queries for tiering analytics
     # Used in: storage_tiering, performance_dashboard
@@ -133,10 +135,12 @@ def upgrade():
 
     # Enable fast full-text search on folder names
     # Used in: search, autocomplete, folder_finder
-    op.execute("""
+    op.execute(
+        """
         CREATE INDEX IF NOT EXISTS idx_folders_name_trgm
         ON folders USING gin(name gin_trgm_ops)
-    """)
+    """
+    )
 
     # NOTE: Commented out - deleted_at column doesn't exist yet
     # Composite index for folder tree queries
@@ -155,10 +159,12 @@ def upgrade():
 
     # Optimize case-insensitive email lookups for authentication
     # Used in: login, registration, password_reset
-    op.execute("""
+    op.execute(
+        """
         CREATE INDEX IF NOT EXISTS idx_users_email_lower
         ON users(LOWER(email))
-    """)
+    """
+    )
 
     # Optimize sorting by user creation date for admin dashboard
     # Used in: admin_user_list, user_analytics

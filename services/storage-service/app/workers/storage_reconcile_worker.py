@@ -25,11 +25,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..database import async_session
 from ..models.database import Object
 from ..monitoring.worker_heartbeat import record_heartbeat
-from ..services.audit_logging_service import (
-    AuditEventType,
-    AuditSeverity,
-    audit_service as audit_logging_service,
-)
+from ..services.audit_logging_service import AuditEventType, AuditSeverity
+from ..services.audit_logging_service import audit_service as audit_logging_service
 
 logger = logging.getLogger(__name__)
 
@@ -90,9 +87,7 @@ class StorageReconcileWorker:
             except Exception as e:
                 status, err = "error", e
                 logger.error("Storage reconcile cycle failed: %s", e, exc_info=True)
-            await record_heartbeat(
-                "storage_reconcile", status, self.check_interval, last_error=err
-            )
+            await record_heartbeat("storage_reconcile", status, self.check_interval, last_error=err)
             await asyncio.sleep(self.check_interval)
 
     async def _reconcile_cycle(self):

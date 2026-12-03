@@ -79,7 +79,9 @@ async def get_bandwidth_stats(
     total_users = result.scalar()
 
     # Get top bandwidth consumers (from database)
-    top_users_result = await db.execute(text("""
+    top_users_result = await db.execute(
+        text(
+            """
         SELECT
             u.id,
             u.username,
@@ -89,7 +91,9 @@ async def get_bandwidth_stats(
         JOIN users u ON u.id = bu.user_id
         ORDER BY bu.total_transfer DESC
         LIMIT 10
-    """))
+    """
+        )
+    )
 
     top_users = [
         {
@@ -135,14 +139,16 @@ async def get_user_bandwidth_info(
 
     # Get historical usage
     usage_result = await db.execute(
-        text("""
+        text(
+            """
         SELECT
             COALESCE(SUM(bytes_uploaded), 0) as total_uploaded,
             COALESCE(SUM(bytes_downloaded), 0) as total_downloaded
         FROM bandwidth_usage
         WHERE user_id = :user_id
           AND period_start > NOW() - INTERVAL '30 days'
-    """),
+    """
+        ),
         {"user_id": user_id},
     )
 
@@ -256,7 +262,8 @@ async def get_bandwidth_usage_summary(
     Requires admin role.
     """
     result = await db.execute(
-        text("""
+        text(
+            """
         SELECT
             u.id,
             u.username,
@@ -270,7 +277,8 @@ async def get_bandwidth_usage_summary(
         GROUP BY u.id, u.username, u.bandwidth_limit_mbps
         ORDER BY total_transfer DESC
         LIMIT 100
-    """),
+    """
+        ),
         {"days": days},
     )
 

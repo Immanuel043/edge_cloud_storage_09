@@ -61,9 +61,7 @@ class OrphanCleanupWorker:
             except Exception as e:
                 status, err = "error", e
                 logger.error(f"Orphan cleanup cycle failed: {e}", exc_info=True)
-            await record_heartbeat(
-                "orphan_cleanup", status, self.check_interval, last_error=err
-            )
+            await record_heartbeat("orphan_cleanup", status, self.check_interval, last_error=err)
             await asyncio.sleep(self.check_interval)
 
     async def _cleanup_cycle(self):

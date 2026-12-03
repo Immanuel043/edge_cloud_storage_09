@@ -19,7 +19,8 @@ depends_on = None
 
 def upgrade():
     """Add url_upload_jobs table for URL-based file uploads"""
-    op.execute("""
+    op.execute(
+        """
         CREATE TABLE IF NOT EXISTS url_upload_jobs (
             id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
             user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -47,7 +48,8 @@ def upgrade():
             completed_at TIMESTAMP WITH TIME ZONE,
             updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW() NOT NULL
         );
-    """)
+    """
+    )
 
     # Create indexes for performance
     op.execute("CREATE INDEX IF NOT EXISTS idx_url_upload_jobs_user_id ON url_upload_jobs(user_id)")

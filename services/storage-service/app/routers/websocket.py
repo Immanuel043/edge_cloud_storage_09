@@ -59,7 +59,6 @@ class EnhancedConnectionManager:
         max_total_connections: int = 500,
         heartbeat_interval: int = 30,
     ):
-
         # Connection storage
         self.active_connections: Dict[str, Set[WebSocket]] = {}
         self.websocket_to_user: Dict[WebSocket, str] = {}

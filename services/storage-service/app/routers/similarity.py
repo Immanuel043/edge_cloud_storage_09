@@ -247,7 +247,9 @@ async def compare_files(
             else (
                 "very_similar"
                 if avg_distance <= 10
-                else "similar" if avg_distance <= 20 else "different"
+                else "similar"
+                if avg_distance <= 20
+                else "different"
             )
         ),
     }

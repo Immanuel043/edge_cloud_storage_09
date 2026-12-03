@@ -11,7 +11,6 @@ from ..services.storage import storage_service
 
 
 class VersioningService:
-
     async def create_version(
         self,
         db: AsyncSession,

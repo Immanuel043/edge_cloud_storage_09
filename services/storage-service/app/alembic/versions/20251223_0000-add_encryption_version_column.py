@@ -23,17 +23,21 @@ def upgrade():
     # Add encryption_version column with default 1 (V1 - legacy)
     # V1 = basic AES-256-GCM encryption
     # V2 = HKDF-based key hierarchy + AAD in chunk encryption
-    op.execute("""
+    op.execute(
+        """
         ALTER TABLE objects
         ADD COLUMN IF NOT EXISTS encryption_version INTEGER DEFAULT 1
-    """)
+    """
+    )
 
     # Create partial index for encrypted files that need migration
-    op.execute("""
+    op.execute(
+        """
         CREATE INDEX IF NOT EXISTS idx_objects_encryption_version
         ON objects(encryption_version)
         WHERE is_encrypted = TRUE AND encryption_version = 1
-    """)
+    """
+    )
 
 
 def downgrade():

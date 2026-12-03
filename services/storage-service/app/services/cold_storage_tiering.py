@@ -319,11 +319,8 @@ class ColdStorageTieringService:
         mirroring the reconcile worker. Not a true atomicity guarantee.
         """
         try:
-            from .audit_logging_service import (
-                AuditEventType,
-                AuditSeverity,
-                audit_service,
-            )
+            from .audit_logging_service import AuditEventType, AuditSeverity, audit_service
+
             async with async_session() as audit_db:
                 await audit_service.log_event(
                     audit_db,

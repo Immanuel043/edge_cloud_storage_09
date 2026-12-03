@@ -28,55 +28,73 @@ def upgrade():
     """Add video optimization columns to users and objects tables"""
 
     # Add video_optimization_mode to users table
-    op.execute("""
+    op.execute(
+        """
         ALTER TABLE users
         ADD COLUMN IF NOT EXISTS video_optimization_mode VARCHAR(20) DEFAULT 'keep_both' NOT NULL
-    """)
+    """
+    )
 
     # Add video processing columns to objects table
-    op.execute("""
+    op.execute(
+        """
         ALTER TABLE objects
         ADD COLUMN IF NOT EXISTS video_processing_status VARCHAR(20) DEFAULT NULL
-    """)
+    """
+    )
 
-    op.execute("""
+    op.execute(
+        """
         ALTER TABLE objects
         ADD COLUMN IF NOT EXISTS video_processing_error TEXT DEFAULT NULL
-    """)
+    """
+    )
 
-    op.execute("""
+    op.execute(
+        """
         ALTER TABLE objects
         ADD COLUMN IF NOT EXISTS video_processing_progress INTEGER DEFAULT NULL
-    """)
+    """
+    )
 
-    op.execute("""
+    op.execute(
+        """
         ALTER TABLE objects
         ADD COLUMN IF NOT EXISTS optimized_path VARCHAR(500) DEFAULT NULL
-    """)
+    """
+    )
 
-    op.execute("""
+    op.execute(
+        """
         ALTER TABLE objects
         ADD COLUMN IF NOT EXISTS optimized_size BIGINT DEFAULT NULL
-    """)
+    """
+    )
 
-    op.execute("""
+    op.execute(
+        """
         ALTER TABLE objects
         ADD COLUMN IF NOT EXISTS video_processed_at TIMESTAMP DEFAULT NULL
-    """)
+    """
+    )
 
     # Create index for video processing status queries
-    op.execute("""
+    op.execute(
+        """
         CREATE INDEX IF NOT EXISTS idx_objects_video_processing_status
         ON objects(video_processing_status)
         WHERE video_processing_status IS NOT NULL
-    """)
+    """
+    )
 
     # Create index for finding videos that need processing (queued status)
-    op.execute("""
+    op.execute(
+        """
         CREATE INDEX IF NOT EXISTS idx_objects_video_queued
         ON objects(video_processing_status, created_at)
         WHERE video_processing_status = 'queued'
-    """)
+    """
+    )
 
 
 def downgrade():

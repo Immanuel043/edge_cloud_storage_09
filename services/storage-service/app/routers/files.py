@@ -223,7 +223,7 @@ async def _build_throttled_response(
         # the concurrency slot frees before downstream connections close.
         bg = BackgroundTasks()
         bg.add_task(lease.release)
-        for fn in (extra_background or []):
+        for fn in extra_background or []:
             bg.add_task(fn)
         return StreamingResponse(
             byte_gen,
@@ -236,7 +236,7 @@ async def _build_throttled_response(
         # Construction failed after lease was live — release lease AND any
         # extras (e.g., a Rust stream we opened) before propagating.
         await lease.release()
-        for fn in (extra_background or []):
+        for fn in extra_background or []:
             try:
                 await fn()
             except Exception as cleanup_exc:
@@ -1293,9 +1293,7 @@ async def get_transcode_progress(
 
     # 4. Fresh probe — does this file exceed our in-page-player limits?
     try:
-        decision_info = await video_transcoder.get_transcode_decision(
-            file_obj, encryption_service
-        )
+        decision_info = await video_transcoder.get_transcode_decision(file_obj, encryption_service)
     except Exception as e:  # noqa: BLE001 — probe failures shouldn't break progress polling
         logger.warning(
             "transcode_progress: probe failed for file_id=%s err=%s; falling through", file_id, e
@@ -1753,7 +1751,6 @@ async def get_file_preview(
                 logger.warning(f"Failed to queue large video for background preview: {e}")
 
             return _return_202("processing", "Preview generation pending")
-
 
     # Step 1: For videos, check if transcoded version exists (faster preview generation)
     # Transcoded MP4s have metadata at the beginning (+faststart), making frame extraction instant
@@ -2939,7 +2936,6 @@ async def copy_file(
                             aiofiles.open(original_file.object_path, "rb") as src,
                             aiofiles.open(new_object_path, "wb") as dst,
                         ):
-
                             while True:
                                 # Read one 64 MB encrypted chunk
                                 encrypted_chunk = await src.read(CHUNK_SIZE)
@@ -3294,5 +3290,3 @@ async def get_video_processing_status(
     status = await video_ingestion_service.get_processing_status(file_obj)
 
     return {"file_id": file_id, "file_name": file_obj.file_name, **status}
-
-

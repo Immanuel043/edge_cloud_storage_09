@@ -20,7 +20,8 @@ depends_on = None
 def upgrade():
     """Add file_metadata column to objects table."""
     # Add file_metadata column if it doesn't exist
-    op.execute("""
+    op.execute(
+        """
         DO $$
         BEGIN
             IF NOT EXISTS (
@@ -30,7 +31,8 @@ def upgrade():
                 ALTER TABLE objects ADD COLUMN file_metadata JSONB;
             END IF;
         END $$;
-    """)
+    """
+    )
 
 
 def downgrade():

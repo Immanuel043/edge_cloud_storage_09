@@ -1644,9 +1644,7 @@ async def get_bundle_file_thumbnail(
             # Write-through: persist to Redis and disk for future requests
             try:
                 from ..services.preview_storage import async_save_preview_to_disk as _async_save
-                from ..services.preview_storage import (
-                    preview_cache_ttl,
-                )
+                from ..services.preview_storage import preview_cache_ttl
 
                 ttl = preview_cache_ttl(file_obj.mime_type)
                 await redis.setex(cache_key, ttl, preview_bytes)

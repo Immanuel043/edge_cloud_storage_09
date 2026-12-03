@@ -28,7 +28,8 @@ def upgrade():
     # 1. CREATE subscription_plans TABLE (idempotent)
     # =========================================================================
 
-    op.execute("""
+    op.execute(
+        """
         CREATE TABLE IF NOT EXISTS subscription_plans (
             id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
             plan_code VARCHAR(50) NOT NULL UNIQUE,
@@ -54,7 +55,8 @@ def upgrade():
             CONSTRAINT valid_storage_quota CHECK (storage_bytes > 0 OR storage_bytes = -1),
             CONSTRAINT unique_service_tier UNIQUE (service_type, tier_name)
         )
-    """)
+    """
+    )
 
     # Add any missing columns if table existed with old schema
     op.execute(
@@ -83,7 +85,8 @@ def upgrade():
     # 2. CREATE user_subscriptions TABLE (idempotent)
     # =========================================================================
 
-    op.execute("""
+    op.execute(
+        """
         CREATE TABLE IF NOT EXISTS user_subscriptions (
             id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
             user_id UUID NOT NULL,
@@ -105,7 +108,8 @@ def upgrade():
             created_at TIMESTAMPTZ DEFAULT now(),
             updated_at TIMESTAMPTZ
         )
-    """)
+    """
+    )
 
     # Add any missing columns if table existed with old schema (e.g. from 20251101_0000 which had tier_id, not plan_id)
     op.execute(
@@ -153,7 +157,8 @@ def upgrade():
     # 3. CREATE subscription_history TABLE (idempotent)
     # =========================================================================
 
-    op.execute("""
+    op.execute(
+        """
         CREATE TABLE IF NOT EXISTS subscription_history (
             id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
             user_id UUID NOT NULL,
@@ -168,7 +173,8 @@ def upgrade():
             extra_metadata JSONB DEFAULT '{}',
             created_at TIMESTAMPTZ DEFAULT now()
         )
-    """)
+    """
+    )
 
     # Add any missing columns if table existed with old schema
     op.execute(
@@ -277,7 +283,8 @@ def upgrade():
     ]
 
     for plan in plans_data:
-        op.execute(f"""
+        op.execute(
+            f"""
             INSERT INTO subscription_plans (
                 plan_code, service_type, tier_name, display_name, description,
                 price_monthly, price_yearly, storage_bytes, bandwidth_mbps,
@@ -294,7 +301,8 @@ def upgrade():
                 '{plan['features']}'::jsonb, {plan['is_active']}, {plan['is_default']}, {plan['sort_order']}
             )
             ON CONFLICT (plan_code) DO NOTHING
-        """)
+        """
+        )
 
     print("✅ Created subscription tables and seeded Normal Storage plans")
 

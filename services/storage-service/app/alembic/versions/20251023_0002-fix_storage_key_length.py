@@ -19,26 +19,34 @@ depends_on = None
 def upgrade():
     """Change storage_key from VARCHAR(500) to TEXT to support encrypted data."""
     # Change storage_key to TEXT for unlimited length
-    op.execute("""
+    op.execute(
+        """
         ALTER TABLE objects
         ALTER COLUMN storage_key TYPE TEXT;
-    """)
+    """
+    )
 
     # Also ensure object_path can handle long paths
-    op.execute("""
+    op.execute(
+        """
         ALTER TABLE objects
         ALTER COLUMN object_path TYPE TEXT;
-    """)
+    """
+    )
 
 
 def downgrade():
     """Revert storage_key and object_path back to VARCHAR(500)."""
-    op.execute("""
+    op.execute(
+        """
         ALTER TABLE objects
         ALTER COLUMN storage_key TYPE VARCHAR(500);
-    """)
+    """
+    )
 
-    op.execute("""
+    op.execute(
+        """
         ALTER TABLE objects
         ALTER COLUMN object_path TYPE VARCHAR(500);
-    """)
+    """
+    )

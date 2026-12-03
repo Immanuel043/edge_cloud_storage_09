@@ -189,7 +189,9 @@ async def scan_file_dlp(
                 risk_level=(
                     "critical"
                     if scan_result.risk_score > 80
-                    else "high" if scan_result.risk_score > 50 else "low"
+                    else "high"
+                    if scan_result.risk_score > 50
+                    else "low"
                 ),
             )
 

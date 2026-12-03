@@ -62,9 +62,9 @@ class ARQUploadService:
         self.config = config or ARQConfig()
 
         # In-memory retry tracking (per upload session)
-        self._retry_counts: Dict[str, Dict[int, int]] = (
-            {}
-        )  # upload_id -> {chunk_index: retry_count}
+        self._retry_counts: Dict[
+            str, Dict[int, int]
+        ] = {}  # upload_id -> {chunk_index: retry_count}
         self._checksums: Dict[str, Dict[int, str]] = {}  # upload_id -> {chunk_index: checksum}
 
     def set_redis(self, redis_client: aioredis.Redis):

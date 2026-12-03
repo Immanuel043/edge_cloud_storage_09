@@ -20,7 +20,8 @@ depends_on = None
 def upgrade():
     """Add content_blocks table for deduplication."""
     # Create content_blocks table if it doesn't exist
-    op.execute("""
+    op.execute(
+        """
         CREATE TABLE IF NOT EXISTS content_blocks (
             id UUID PRIMARY KEY,
             block_hash VARCHAR(64) NOT NULL,
@@ -31,20 +32,27 @@ def upgrade():
             created_at TIMESTAMP DEFAULT NOW(),
             CONSTRAINT uq_block_hash_file_offset UNIQUE (block_hash, file_id, block_offset)
         );
-    """)
+    """
+    )
 
     # Create indexes
-    op.execute("""
+    op.execute(
+        """
         CREATE INDEX IF NOT EXISTS idx_content_blocks_block_hash ON content_blocks(block_hash);
-    """)
+    """
+    )
 
-    op.execute("""
+    op.execute(
+        """
         CREATE INDEX IF NOT EXISTS idx_block_file_id ON content_blocks(file_id);
-    """)
+    """
+    )
 
-    op.execute("""
+    op.execute(
+        """
         CREATE INDEX IF NOT EXISTS idx_ref_count_zero ON content_blocks(reference_count);
-    """)
+    """
+    )
 
 
 def downgrade():

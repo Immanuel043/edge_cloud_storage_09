@@ -35,7 +35,8 @@ def upgrade():
     print("Starting user subscription migration...")
 
     # Step 1: Create subscriptions for all users
-    op.execute("""
+    op.execute(
+        """
         INSERT INTO user_subscriptions (
             user_id,
             service_type,
@@ -60,10 +61,12 @@ def upgrade():
             AND p.is_active = TRUE
         WHERE u.current_subscription_id IS NULL  -- Only migrate users without subscriptions
         ON CONFLICT DO NOTHING
-    """)
+    """
+    )
 
     # Step 2: Update users.current_subscription_id
-    op.execute("""
+    op.execute(
+        """
         UPDATE users u
         SET current_subscription_id = sub.id
         FROM user_subscriptions sub
@@ -71,10 +74,12 @@ def upgrade():
             AND sub.service_type = 'normal'
             AND sub.status = 'active'
             AND u.current_subscription_id IS NULL
-    """)
+    """
+    )
 
     # Step 3: Create subscription history records
-    op.execute("""
+    op.execute(
+        """
         INSERT INTO subscription_history (
             user_id,
             service_type,
@@ -97,24 +102,31 @@ def upgrade():
         FROM user_subscriptions sub
         WHERE sub.service_type = 'normal'
         ON CONFLICT DO NOTHING
-    """)
+    """
+    )
 
     # Step 4: Report migration stats
-    result = op.get_bind().execute(sa.text("""
+    result = op.get_bind().execute(
+        sa.text(
+            """
         SELECT 
             COUNT(*) as total_users,
             COUNT(current_subscription_id) as migrated_users,
             COUNT(*) - COUNT(current_subscription_id) as failed_migrations
         FROM users
-    """))
+    """
+        )
+    )
 
     stats = result.fetchone()
-    print(f"""
+    print(
+        f"""
     ✅ User subscription migration complete:
        - Total users: {stats[0]}
        - Migrated: {stats[1]}
        - Failed: {stats[2]}
-    """)
+    """
+    )
 
     if stats[2] > 0:
         print(
@@ -124,23 +136,29 @@ def upgrade():
 
 def downgrade():
     # Remove subscription history entries created by migration
-    op.execute("""
+    op.execute(
+        """
         DELETE FROM subscription_history
         WHERE event_type = 'migrated'
             AND reason = 'automatic_migration'
-    """)
+    """
+    )
 
     # Clear current_subscription_id from users
-    op.execute("""
+    op.execute(
+        """
         UPDATE users
         SET current_subscription_id = NULL
         WHERE current_subscription_id IS NOT NULL
-    """)
+    """
+    )
 
     # Delete migrated subscriptions
-    op.execute("""
+    op.execute(
+        """
         DELETE FROM user_subscriptions
         WHERE service_type = 'normal'
-    """)
+    """
+    )
 
     print("Reverted subscription migration")

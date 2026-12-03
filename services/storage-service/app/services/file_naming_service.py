@@ -15,13 +15,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
-from ..models.database import (
-    FileMetadata,
-    FileNameSuggestion,
-    FileOCR,
-    FileTag,
-    Object,
-)
+from ..models.database import FileMetadata, FileNameSuggestion, FileOCR, FileTag, Object
 
 logger = logging.getLogger(__name__)
 

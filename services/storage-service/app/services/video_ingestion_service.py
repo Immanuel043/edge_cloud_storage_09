@@ -408,10 +408,11 @@ class VideoIngestionService:
                                 # Apply faststart if moov at end (uses probe flag, not buggy detect_moov)
                                 if moov_at_end:
                                     try:
-                                        success, optimized_path = (
-                                            await video_optimizer.apply_faststart(
-                                                temp_path, target_path
-                                            )
+                                        (
+                                            success,
+                                            optimized_path,
+                                        ) = await video_optimizer.apply_faststart(
+                                            temp_path, target_path
                                         )
                                         if success:
                                             result["action"] = "faststart"
@@ -468,9 +469,9 @@ class VideoIngestionService:
 
                     if not _check_disk_space(file_obj.file_size or 0):
                         result["action"] = "failed"
-                        result["error"] = (
-                            f"Insufficient disk space for remux ({(file_obj.file_size or 0) / (1024**3):.1f}GB)"
-                        )
+                        result[
+                            "error"
+                        ] = f"Insufficient disk space for remux ({(file_obj.file_size or 0) / (1024**3):.1f}GB)"
                         file_obj.video_processing_status = "failed"
                         file_obj.video_processing_error = result["error"]
                         await db_session.commit()
@@ -497,9 +498,9 @@ class VideoIngestionService:
 
                     if not _check_disk_space(file_obj.file_size or 0):
                         result["action"] = "failed"
-                        result["error"] = (
-                            f"Insufficient disk space for transcode ({(file_obj.file_size or 0) / (1024**3):.1f}GB)"
-                        )
+                        result[
+                            "error"
+                        ] = f"Insufficient disk space for transcode ({(file_obj.file_size or 0) / (1024**3):.1f}GB)"
                         file_obj.video_processing_status = "failed"
                         file_obj.video_processing_error = result["error"]
                         await db_session.commit()

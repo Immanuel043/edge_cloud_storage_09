@@ -37,11 +37,7 @@ from ..models.schemas import (
     UserResponse,
     VerificationResponse,
 )
-from ..services.audit_logging_service import (
-    AuditEvent,
-    AuditEventType,
-    AuditSeverity,
-)
+from ..services.audit_logging_service import AuditEvent, AuditEventType, AuditSeverity
 from ..services.audit_logging_service import audit_service as audit_logging_service
 from ..services.auth import auth_service, pwd_context
 from ..services.email_service import email_service
@@ -58,9 +54,7 @@ from ..utils.rate_limiter_v2 import (
 # the same as a wrong-password attempt against an existing user. Computed once
 # at module load (~300ms one-time startup cost). The plaintext value is
 # irrelevant — we always discard the verify result for non-existent users.
-_DUMMY_BCRYPT_HASH = pwd_context.hash(
-    "_constant_time_dummy_for_login_timing_attack_defense_"
-)
+_DUMMY_BCRYPT_HASH = pwd_context.hash("_constant_time_dummy_for_login_timing_attack_defense_")
 
 logger = logging.getLogger(__name__)
 
@@ -225,11 +219,7 @@ async def login(
 
     billing = BillingService(db, service_type="normal")
     verify_target_hash = user.password_hash if user else _DUMMY_BCRYPT_HASH
-    plan_coro = (
-        billing.get_plan_by_code(f"normal_{user.plan_type}")
-        if user
-        else asyncio.sleep(0)
-    )
+    plan_coro = billing.get_plan_by_code(f"normal_{user.plan_type}") if user else asyncio.sleep(0)
     password_valid, plan_or_err = await asyncio.gather(
         auth_service.async_verify_password(password, verify_target_hash),
         plan_coro,

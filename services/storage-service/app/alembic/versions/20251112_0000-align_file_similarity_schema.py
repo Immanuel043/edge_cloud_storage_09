@@ -70,38 +70,58 @@ def upgrade():
     connection = bind
 
     # Backfill user_id using file ownership
-    connection.execute(sa.text("""
+    connection.execute(
+        sa.text(
+            """
         UPDATE file_similarities fs
         SET user_id = o.user_id
         FROM objects o
         WHERE fs.user_id IS NULL AND fs.file_id = o.id
-    """))
+    """
+        )
+    )
 
-    connection.execute(sa.text("""
+    connection.execute(
+        sa.text(
+            """
         UPDATE file_similarities fs
         SET user_id = o.user_id
         FROM objects o
         WHERE fs.user_id IS NULL AND fs.similar_file_id = o.id
-    """))
+    """
+        )
+    )
 
     # Drop orphaned rows that cannot be linked to a user
-    connection.execute(sa.text("""
+    connection.execute(
+        sa.text(
+            """
         DELETE FROM file_similarities
         WHERE user_id IS NULL
-    """))
+    """
+        )
+    )
 
     # Normalize metadata columns
-    connection.execute(sa.text("""
+    connection.execute(
+        sa.text(
+            """
         UPDATE file_similarities
         SET created_at = COALESCE(created_at, computed_at, NOW()),
             updated_at = COALESCE(updated_at, computed_at, NOW())
-    """))
+    """
+        )
+    )
 
-    connection.execute(sa.text("""
+    connection.execute(
+        sa.text(
+            """
         UPDATE file_similarities
         SET type_match = FALSE
         WHERE type_match IS NULL
-    """))
+    """
+        )
+    )
 
     # Enforce NOT NULL on user_id when possible
     remaining_nulls = connection.execute(

@@ -45,13 +45,17 @@ async def check_database_exists():
 async def get_existing_tables():
     """Get list of existing tables in database"""
     async with engine.connect() as conn:
-        result = await conn.execute(text("""
+        result = await conn.execute(
+            text(
+                """
             SELECT table_name
             FROM information_schema.tables
             WHERE table_schema = 'public'
               AND table_type = 'BASE TABLE'
             ORDER BY table_name
-        """))
+        """
+            )
+        )
         return [row[0] for row in result]
 
 
@@ -65,7 +69,9 @@ async def drop_all_tables(force: bool = False):
 
     async with engine.begin() as conn:
         # Drop all tables with CASCADE
-        await conn.execute(text("""
+        await conn.execute(
+            text(
+                """
             DO $$
             DECLARE
                 r RECORD;
@@ -75,10 +81,14 @@ async def drop_all_tables(force: bool = False):
                     EXECUTE 'DROP TABLE IF EXISTS ' || quote_ident(r.tablename) || ' CASCADE';
                 END LOOP;
             END $$;
-        """))
+        """
+            )
+        )
 
         # Drop all sequences
-        await conn.execute(text("""
+        await conn.execute(
+            text(
+                """
             DO $$
             DECLARE
                 r RECORD;
@@ -88,10 +98,14 @@ async def drop_all_tables(force: bool = False):
                     EXECUTE 'DROP SEQUENCE IF EXISTS ' || quote_ident(r.sequence_name) || ' CASCADE';
                 END LOOP;
             END $$;
-        """))
+        """
+            )
+        )
 
         # Drop all custom types/enums
-        await conn.execute(text("""
+        await conn.execute(
+            text(
+                """
             DO $$
             DECLARE
                 r RECORD;
@@ -101,7 +115,9 @@ async def drop_all_tables(force: bool = False):
                     EXECUTE 'DROP TYPE IF EXISTS ' || quote_ident(r.typname) || ' CASCADE';
                 END LOOP;
             END $$;
-        """))
+        """
+            )
+        )
 
     print("✅ All tables dropped successfully")
 
@@ -178,19 +194,27 @@ async def setup_alembic_version():
 
     async with engine.begin() as conn:
         # Create alembic_version table
-        await conn.execute(text("""
+        await conn.execute(
+            text(
+                """
             CREATE TABLE IF NOT EXISTS alembic_version (
                 version_num VARCHAR(32) NOT NULL,
                 CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num)
             )
-        """))
+        """
+            )
+        )
 
         # Mark as 'fresh_install' or use a special version
-        await conn.execute(text("""
+        await conn.execute(
+            text(
+                """
             INSERT INTO alembic_version (version_num)
             VALUES ('fresh_install_v1')
             ON CONFLICT (version_num) DO UPDATE SET version_num = 'fresh_install_v1'
-        """))
+        """
+            )
+        )
 
     print("✅ Alembic version set to 'fresh_install_v1'")
 

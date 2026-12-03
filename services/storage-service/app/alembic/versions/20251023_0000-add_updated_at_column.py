@@ -20,7 +20,8 @@ depends_on = None
 def upgrade():
     """Add updated_at column to objects table."""
     # Add updated_at column if it doesn't exist
-    op.execute("""
+    op.execute(
+        """
         DO $$
         BEGIN
             IF NOT EXISTS (
@@ -32,7 +33,8 @@ def upgrade():
                 UPDATE objects SET updated_at = created_at WHERE updated_at IS NULL;
             END IF;
         END $$;
-    """)
+    """
+    )
 
 
 def downgrade():

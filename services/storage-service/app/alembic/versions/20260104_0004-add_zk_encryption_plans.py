@@ -19,7 +19,8 @@ depends_on = None
 
 def upgrade():
     # Insert ZK Encryption plans
-    op.execute("""
+    op.execute(
+        """
         INSERT INTO subscription_plans (
             plan_code,
             service_type,
@@ -110,17 +111,20 @@ def upgrade():
             103,
             NOW()
         )
-    """)
+    """
+    )
 
     print("✅ Added 4 ZK Encryption plans (zk_free, zk_personal, zk_business, zk_enterprise)")
 
 
 def downgrade():
     # Remove ZK plans
-    op.execute("""
+    op.execute(
+        """
         DELETE FROM subscription_plans
         WHERE service_type = 'zk'
         AND plan_code IN ('zk_free', 'zk_personal', 'zk_business', 'zk_enterprise')
-    """)
+    """
+    )
 
     print("Removed ZK Encryption plans")

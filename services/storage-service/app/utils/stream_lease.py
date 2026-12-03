@@ -80,9 +80,7 @@ class StreamLease:
             return
         self._release_started = True
         try:
-            await asyncio.shield(
-                bandwidth_throttle_service.release_stream_slot(self.user_id)
-            )
+            await asyncio.shield(bandwidth_throttle_service.release_stream_slot(self.user_id))
             self._released = True
         except asyncio.CancelledError:
             # Caller task was cancelled. The shield kept the inner release
@@ -90,6 +88,4 @@ class StreamLease:
             self._released = True
             raise
         except Exception as exc:
-            logger.warning(
-                "Stream lease release failed for user %s: %s", self.user_id, exc
-            )
+            logger.warning("Stream lease release failed for user %s: %s", self.user_id, exc)

@@ -103,7 +103,8 @@ def upgrade():
     # Insert initial key version record
     from uuid import uuid4
 
-    op.execute(f"""
+    op.execute(
+        f"""
         INSERT INTO encryption_key_versions (
             id, version, status, key_algorithm, key_source, key_purpose,
             activated_at, objects_encrypted, metadata
@@ -111,7 +112,8 @@ def upgrade():
             '{uuid4()}', 1, 'active', 'AES-256-GCM', 'configuration',
             'data_encryption', NOW(), 0, '{{}}'::jsonb
         )
-    """)
+    """
+    )
 
 
 def downgrade():

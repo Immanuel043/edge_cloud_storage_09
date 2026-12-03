@@ -727,9 +727,9 @@ async def get_shared_folder_contents(
     }
 
     if len(files) == 0:
-        response["notice"] = (
-            "All files in this folder use zero-knowledge encryption and cannot be previewed or downloaded from a shared link."
-        )
+        response[
+            "notice"
+        ] = "All files in this folder use zero-knowledge encryption and cannot be previewed or downloaded from a shared link."
 
     if share_link.watermark_text:
         response["watermark_text"] = share_link.watermark_text

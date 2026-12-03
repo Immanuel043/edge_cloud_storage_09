@@ -33,13 +33,13 @@ from sqlalchemy import select, update
 from ..config import settings
 from ..database import async_session
 from ..models.database import Object
-from ..monitoring.worker_heartbeat import record_heartbeat
 from ..monitoring.metrics import (
     storage_backup_completed_total,
     storage_backup_failed_total,
     storage_backup_source_missing_total,
     storage_backup_unsupported_total,
 )
+from ..monitoring.worker_heartbeat import record_heartbeat
 from ..services.backup import backup_service
 
 logger = logging.getLogger(__name__)

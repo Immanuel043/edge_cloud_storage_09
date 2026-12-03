@@ -16,13 +16,7 @@ import logging
 from typing import List, Optional
 from uuid import UUID
 
-from fastapi import (
-    APIRouter,
-    Depends,
-    Header,
-    HTTPException,
-    Query,
-)
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi import Request
 from fastapi import Request as FastAPIRequest
 from pydantic import BaseModel, Field
@@ -746,7 +740,9 @@ async def get_usage_stats(
             "used_gb": round(current_user.storage_used / (1024**3), 2),
             "quota_gb": round(plan.storage_bytes / (1024**3), 2),
             "percentage": round(storage_percent, 1),
-            "available_gb": round((plan.storage_bytes - current_user.storage_used) / (1024**3), 2),
+            "available_gb": round(
+                (plan.storage_bytes - current_user.storage_used) / (1024**3), 2
+            ),
         },
         "bandwidth": {
             "limit_mbps": plan.bandwidth_mbps,

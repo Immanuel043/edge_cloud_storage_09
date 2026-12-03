@@ -91,18 +91,22 @@ def upgrade():
     # =========================================================================
 
     # Add encryption_mode column (was defined in model but never migrated)
-    op.execute("""
+    op.execute(
+        """
         ALTER TABLE objects
         ADD COLUMN IF NOT EXISTS encryption_mode VARCHAR(20) NOT NULL DEFAULT 'none'
-    """)
+    """
+    )
     op.execute("CREATE INDEX IF NOT EXISTS idx_objects_encryption_mode ON objects(encryption_mode)")
 
     # Update any 'client_zk' rows to 'none' (they should have been migrated)
-    op.execute("""
+    op.execute(
+        """
         UPDATE objects
         SET encryption_mode = 'none'
         WHERE encryption_mode = 'client_zk'
-    """)
+    """
+    )
 
 
 def downgrade():

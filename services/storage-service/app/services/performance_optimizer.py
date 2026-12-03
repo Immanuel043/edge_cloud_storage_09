@@ -300,11 +300,15 @@ class IndexRecommender:
         recommendations = []
 
         # Get existing indexes
-        result = await db.execute(text(f"""
+        result = await db.execute(
+            text(
+                f"""
             SELECT indexname, indexdef
             FROM pg_indexes
             WHERE tablename = '{table_name}'
-        """))
+        """
+            )
+        )
         existing_indexes = {row[0]: row[1] for row in result}
 
         # Define recommended indexes per table
@@ -431,13 +435,19 @@ class PerformanceOptimizer:
 
         try:
             # Database size
-            result = await db.execute(text("""
+            result = await db.execute(
+                text(
+                    """
                 SELECT pg_size_pretty(pg_database_size(current_database())) as size
-            """))
+            """
+                )
+            )
             db_size = result.scalar()
 
             # Table sizes
-            result = await db.execute(text("""
+            result = await db.execute(
+                text(
+                    """
                 SELECT
                     schemaname,
                     tablename,
@@ -447,16 +457,22 @@ class PerformanceOptimizer:
                 WHERE schemaname = 'public'
                 ORDER BY bytes DESC
                 LIMIT 10
-            """))
+            """
+                )
+            )
             tables = [
                 {"schema": row[0], "table": row[1], "size": row[2], "bytes": row[3]}
                 for row in result
             ]
 
             # Connection count
-            result = await db.execute(text("""
+            result = await db.execute(
+                text(
+                    """
                 SELECT count(*) FROM pg_stat_activity
-            """))
+            """
+                )
+            )
             connection_count = result.scalar()
 
             return {

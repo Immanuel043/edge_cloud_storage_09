@@ -19,11 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..database import engine, get_db, get_redis
-from ..middleware.db_performance import (
-    get_all_endpoint_stats,
-    get_query_stats,
-    get_slow_queries,
-)
+from ..middleware.db_performance import get_all_endpoint_stats, get_query_stats, get_slow_queries
 
 router = APIRouter(prefix="/api/v1/health", tags=["health"])
 
@@ -62,16 +58,22 @@ async def database_health(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
         }
 
         # Get database statistics
-        db_stats_result = await db.execute(text("""
+        db_stats_result = await db.execute(
+            text(
+                """
             SELECT
                 pg_database_size(current_database()) as db_size,
                 (SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()) as active_connections,
                 (SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND state = 'active') as active_queries
-        """))
+        """
+            )
+        )
         db_stats = db_stats_result.first()
 
         # Get table sizes
-        table_sizes_result = await db.execute(text("""
+        table_sizes_result = await db.execute(
+            text(
+                """
             SELECT
                 schemaname,
                 tablename,
@@ -81,7 +83,9 @@ async def database_health(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
             WHERE schemaname = 'public'
             ORDER BY pg_total_relation_size(schemaname||'.'||tablename) DESC
             LIMIT 10
-        """))
+        """
+            )
+        )
         table_sizes = [
             {
                 "schema": row.schemaname,
@@ -160,7 +164,9 @@ async def get_database_stats(db: AsyncSession = Depends(get_db)) -> Dict[str, An
     """
     try:
         # Get table row counts
-        table_counts_result = await db.execute(text("""
+        table_counts_result = await db.execute(
+            text(
+                """
             SELECT
                 schemaname,
                 tablename,
@@ -173,7 +179,9 @@ async def get_database_stats(db: AsyncSession = Depends(get_db)) -> Dict[str, An
             FROM pg_stat_user_tables
             WHERE schemaname = 'public'
             ORDER BY n_live_tup DESC
-        """))
+        """
+            )
+        )
         table_counts = [
             {
                 "schema": row.schemaname,
@@ -187,7 +195,9 @@ async def get_database_stats(db: AsyncSession = Depends(get_db)) -> Dict[str, An
         ]
 
         # Get index usage
-        index_usage_result = await db.execute(text("""
+        index_usage_result = await db.execute(
+            text(
+                """
             SELECT
                 schemaname,
                 tablename,
@@ -199,7 +209,9 @@ async def get_database_stats(db: AsyncSession = Depends(get_db)) -> Dict[str, An
             WHERE schemaname = 'public'
             ORDER BY idx_scan DESC
             LIMIT 20
-        """))
+        """
+            )
+        )
         index_usage = [
             {
                 "schema": row.schemaname,
@@ -213,13 +225,17 @@ async def get_database_stats(db: AsyncSession = Depends(get_db)) -> Dict[str, An
         ]
 
         # Get cache hit ratio
-        cache_hit_result = await db.execute(text("""
+        cache_hit_result = await db.execute(
+            text(
+                """
             SELECT
                 sum(heap_blks_read) as heap_read,
                 sum(heap_blks_hit) as heap_hit,
                 sum(heap_blks_hit) / NULLIF(sum(heap_blks_hit) + sum(heap_blks_read), 0) * 100 as cache_hit_ratio
             FROM pg_statio_user_tables
-        """))
+        """
+            )
+        )
         cache_hit = cache_hit_result.first()
 
         return {

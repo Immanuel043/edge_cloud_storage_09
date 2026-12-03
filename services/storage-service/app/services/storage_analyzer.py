@@ -403,14 +403,16 @@ class StorageAnalyzerService:
         try:
             file_ids = [str(c.id) for c in candidates]
             result = await db.execute(
-                text("""
+                text(
+                    """
                     SELECT file_id,
                            COUNT(*) AS access_count,
                            MAX(accessed_at) AS last_access
                     FROM file_access_log
                     WHERE file_id = ANY(:ids)
                     GROUP BY file_id
-                """),
+                """
+                ),
                 {"ids": file_ids},
             )
             access_map = {
