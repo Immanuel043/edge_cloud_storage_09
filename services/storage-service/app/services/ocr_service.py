@@ -13,7 +13,7 @@ from typing import Dict, List, Optional, Tuple
 import fitz  # PyMuPDF
 import pdfplumber
 from PIL import Image
-from PyPDF2 import PdfReader
+from pypdf import PdfReader
 
 logger = logging.getLogger(__name__)
 

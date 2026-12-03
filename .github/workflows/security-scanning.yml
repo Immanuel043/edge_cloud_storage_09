@@ -94,14 +94,35 @@ jobs:
         run: |
           docker build -t edge-storage:latest -f services/storage-service/Dockerfile .
 
-      - name: Run Trivy vulnerability scanner
-        uses: aquasecurity/trivy-action@master
+      # Trivy is run from its pinned release image rather than the
+      # unpinned aquasecurity/trivy-action@master.
+      - name: Run Trivy vulnerability scanner (SARIF)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/out" \
+            -v "$HOME/.cache/trivy:/root/.cache/trivy" \
+            aquasec/trivy:0.76.1 image --scanners vuln \
+            --format sarif --output /out/trivy-results.sarif edge-storage:latest
+
+      - name: Trivy summary (fixable HIGH/CRITICAL)
+        if: always()
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$HOME/.cache/trivy:/root/.cache/trivy" aquasec/trivy:0.76.1 image --scanners vuln --skip-db-update \
+            --severity HIGH,CRITICAL --ignore-unfixed --format table \
+            edge-storage:latest | tee trivy-table.txt
+          { echo '## Trivy: fixable HIGH/CRITICAL'; echo '```'; cat trivy-table.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Trivy reports
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          image-ref: edge-storage:latest
-          format: 'sarif'
-          output: 'trivy-results.sarif'
+          name: trivy-report
+          path: |
+            trivy-results.sarif
+            trivy-table.txt
 
       - name: Upload Trivy results to GitHub Security
+        if: always()
         uses: github/codeql-action/upload-sarif@v3
         with:
           sarif_file: 'trivy-results.sarif'

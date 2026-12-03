@@ -465,7 +465,8 @@ async def register_complete(
 
     # Verify the temporary token
     try:
-        from jose import JWTError, jwt
+        import jwt
+        from jwt import PyJWTError as JWTError
 
         payload_data = jwt.decode(
             verification_token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM]
@@ -880,8 +881,8 @@ async def forgot_password_reset(
     """
     import time
 
-    from jose import JWTError
-    from jose import jwt as jose_jwt
+    import jwt as jose_jwt
+    from jwt import PyJWTError as JWTError
     from sqlalchemy import update
 
     from ..database import redis_client as _redis

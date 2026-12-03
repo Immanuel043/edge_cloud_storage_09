@@ -11,8 +11,9 @@ BASE = "/api/v1/quota"
 def plan_allows_ai(async_client, mock_user):
     """Bypass the billing plan gate on /prediction (BillingService needs seeded plans)."""
     from app.main import app
+    from app.routers.quota_analytics import router
 
-    route = next(r for r in app.routes if getattr(r, "path", "") == f"{BASE}/prediction")
+    route = next(r for r in router.routes if getattr(r, "path", "").endswith("/prediction"))
     gates = [
         d.call
         for d in route.dependant.dependencies

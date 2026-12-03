@@ -12,35 +12,36 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
-# Install system dependencies (curl, procps, OpenCV, OCR, video codecs)
-RUN apt-get update && apt-get install -y \
+# Runtime system packages only. `apt-get upgrade` pulls Debian security fixes
+# newer than the base image; --no-install-recommends keeps the attack surface
+# (and the Trivy report) to what the service actually uses.
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
     curl \
     procps \
-    gcc \
-    g++ \
-    libpq-dev \
     postgresql-client \
     netcat-traditional \
     libgl1 \
     libglib2.0-0 \
     ffmpeg \
-    libavcodec-dev \
-    libavformat-dev \
-    libswscale-dev \
     tesseract-ocr \
     tesseract-ocr-eng \
+    tesseract-ocr-osd \
     libmagic1 \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy requirements
 COPY services/storage-service/requirements.txt .
-
-# Install Python dependencies with extended timeout and retries for large packages
-RUN pip install --no-cache-dir --timeout=300 --retries=10 -r requirements.txt
-
-# Copy and install shared-billing package to permanent location
 COPY services/shared-billing /app/shared-billing
-RUN pip install --no-cache-dir -e /app/shared-billing
+
+# Python dependencies. The compiler toolchain is only needed for packages
+# without wheels, so it is installed and purged in the same layer and never
+# ships in the image.
+RUN apt-get update && apt-get install -y --no-install-recommends gcc g++ libpq-dev \
+    && pip install --no-cache-dir --upgrade pip==26.3 setuptools==84.2.1 wheel==0.48.0 \
+    && pip install --no-cache-dir --timeout=300 --retries=10 -r requirements.txt \
+    && pip install --no-cache-dir -e /app/shared-billing \
+    && apt-get purge -y --auto-remove gcc g++ libpq-dev \
+    && rm -rf /var/lib/apt/lists/*
 
 # Copy alembic configuration FILE (not directory)
 COPY services/storage-service/alembic.ini .

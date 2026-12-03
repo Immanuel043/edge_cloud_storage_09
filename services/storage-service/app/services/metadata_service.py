@@ -12,7 +12,7 @@ from typing import Dict, Optional
 import fitz  # PyMuPDF
 from PIL import Image
 from PIL.ExifTags import GPSTAGS, TAGS
-from PyPDF2 import PdfReader
+from pypdf import PdfReader
 
 logger = logging.getLogger(__name__)
 
@@ -153,7 +153,7 @@ class MetadataService:
             except Exception as e:
                 logger.warning(f"PyMuPDF metadata extraction failed: {e}")
 
-                # Fallback: PyPDF2
+                # Fallback: pypdf
                 try:
                     reader = PdfReader(io.BytesIO(pdf_data))
                     pdf_info = reader.metadata
@@ -171,7 +171,7 @@ class MetadataService:
                         }
                     )
                 except Exception as e2:
-                    logger.warning(f"PyPDF2 metadata extraction also failed: {e2}")
+                    logger.warning(f"pypdf metadata extraction also failed: {e2}")
 
             return metadata
 

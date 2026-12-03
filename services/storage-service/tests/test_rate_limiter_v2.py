@@ -19,19 +19,15 @@ import sys
 
 import pytest
 
-os.environ.setdefault('DATABASE_URL', 'postgresql+asyncpg://x:x@localhost:5432/test')
-os.environ.setdefault('SECRET_KEY', 'test_secret_key_for_testing_only_32b')
+os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://x:x@localhost:5432/test")
+os.environ.setdefault("SECRET_KEY", "test_secret_key_for_testing_only_32b")
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from jose import jwt  # noqa: E402
-from starlette.requests import Request  # noqa: E402
-
+import jwt  # noqa: E402
 from app.config import settings  # noqa: E402
-from app.utils.rate_limiter_v2 import (  # noqa: E402
-    get_ip_identifier,
-    get_user_or_ip_identifier,
-)
+from app.utils.rate_limiter_v2 import get_ip_identifier, get_user_or_ip_identifier  # noqa: E402
+from starlette.requests import Request  # noqa: E402
 
 
 def _make_request(

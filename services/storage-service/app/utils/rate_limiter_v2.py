@@ -9,9 +9,10 @@ proper X-RateLimit-* headers in responses.
 import logging
 from typing import Callable, Optional
 
+import jwt
 from fastapi import Request, Response
 from fastapi_limiter.depends import RateLimiter
-from jose import JWTError, jwt
+from jwt import PyJWTError as JWTError
 from slowapi.util import get_remote_address
 
 from ..config import settings
