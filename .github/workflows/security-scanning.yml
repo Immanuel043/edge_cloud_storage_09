@@ -100,16 +100,18 @@ jobs:
         run: |
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/out" \
             -v "$HOME/.cache/trivy:/root/.cache/trivy" \
-            aquasec/trivy:0.76.1 image --scanners vuln \
+            aquasec/trivy:0.76.1 image --scanners vuln --ignorefile /out/.trivyignore.yaml \
             --format sarif --output /out/trivy-results.sarif edge-storage:latest
 
       - name: Trivy summary (fixable HIGH/CRITICAL)
         if: always()
         run: |
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
-            -v "$HOME/.cache/trivy:/root/.cache/trivy" aquasec/trivy:0.76.1 image --scanners vuln --skip-db-update \
-            --severity HIGH,CRITICAL --ignore-unfixed --format table \
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/out" \
+            -v "$HOME/.cache/trivy:/root/.cache/trivy" aquasec/trivy:0.76.1 image -q \
+            --scanners vuln --skip-db-update --ignorefile /out/.trivyignore.yaml \
+            --severity HIGH,CRITICAL --ignore-unfixed --table-mode detailed --format table \
             edge-storage:latest | tee trivy-table.txt
+          [ -s trivy-table.txt ] || echo "None" > trivy-table.txt
           { echo '## Trivy: fixable HIGH/CRITICAL'; echo '```'; cat trivy-table.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Trivy reports

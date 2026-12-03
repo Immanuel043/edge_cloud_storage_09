@@ -1,0 +1,15 @@
+# Trivy ignore rules. Keep each entry narrow (pinned to a purl) and justified.
+vulnerabilities:
+  # pip vendors only pkg_resources from setuptools and records it as
+  # setuptools==70.3.0 in pip/_vendor/vendor.txt. These advisories are in
+  # setuptools modules pip does not vendor (package_index, easy_install).
+  # The real setuptools in the image is pinned to a patched version.
+  - id: CVE-2025-47273
+    purls: ["pkg:pypi/setuptools@70.3.0"]
+    statement: pip-vendored pkg_resources only; vulnerable module not present
+  - id: CVE-2026-59890
+    purls: ["pkg:pypi/setuptools@70.3.0"]
+    statement: pip-vendored pkg_resources only; vulnerable module not present
+  - id: GHSA-xmj3-9gf7-h52w
+    purls: ["pkg:pypi/setuptools@70.3.0"]
+    statement: pip-vendored pkg_resources only; vulnerable module not present
