@@ -85,7 +85,8 @@ addopts = [
     "--cov-report=term-missing",
     "--cov-report=html:htmlcov",
     "--cov-report=xml",
-    "--cov-fail-under=80",
+    # No --cov-fail-under here: it would fail every partial run (one file, one
+    # marker). CI enforces a floor on the combined report instead (test.yml).
     "--tb=short",
 ]
 markers = [

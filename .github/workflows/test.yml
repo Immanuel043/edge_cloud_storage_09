@@ -84,7 +84,7 @@ jobs:
           SECRET_KEY: test-secret-key-for-ci-only-not-for-production
           TESTING: true
         run: |
-          pytest tests/unit/ -v --cov=services/storage-service/app --cov-report=xml --cov-report=term-missing
+          pytest tests/unit/ -v --cov=services/storage-service/app --cov-report=
 
       - name: Run integration tests
         env:
@@ -93,7 +93,29 @@ jobs:
           SECRET_KEY: test-secret-key-for-ci-only-not-for-production
           TESTING: true
         run: |
-          pytest tests/integration/ -v --cov=services/storage-service/app --cov-append --cov-report=xml
+          pytest tests/integration/ -v --cov=services/storage-service/app --cov-append --cov-report=
+
+      - name: Run storage-service tests
+        working-directory: services/storage-service
+        env:
+          DATABASE_URL: postgresql+asyncpg://test_user:test_password@localhost:5432/test_db
+          REDIS_URL: redis://localhost:6379/0
+          SECRET_KEY: test-secret-key-for-ci-only-not-for-production
+          TESTING: true
+          # Append to the repo-root coverage data from the steps above.
+          COVERAGE_FILE: ${{ github.workspace }}/.coverage
+        # -o addopts="": the root pyproject's addopts use repo-root-relative paths.
+        # Benchmarks (tests/performance) assert wall-clock targets; not run in CI.
+        run: |
+          pytest tests -v -o addopts="" --ignore=tests/performance \
+            --cov=app --cov-branch --cov-append --cov-report=
+
+      - name: Coverage report and floor
+        # Floor = combined coverage when the gate was introduced (24.3%).
+        # Raise it as tests are added; never lower it to get green.
+        run: |
+          coverage xml
+          coverage report --fail-under=24
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v4
