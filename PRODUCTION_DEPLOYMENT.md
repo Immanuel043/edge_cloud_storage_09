@@ -256,6 +256,17 @@ nano .env  # Change DB_PASSWORD
 docker compose restart storage-service
 ```
 
+### Re-encrypt Legacy Dedup Blocks (one-off, after upgrading)
+Dedup blocks written before convergent key v2 use keys derivable from the
+database. Re-encrypt them under the server secret (old files are then removed
+by the normal dedup GC):
+```bash
+# Verify every block decrypts; writes nothing
+docker compose exec -T storage-service python -m scripts.migrate_dedup_v1_to_v2 --dry-run
+# Migrate (safe to re-run; exits non-zero if any file could not be migrated)
+docker compose exec -T storage-service python -m scripts.migrate_dedup_v1_to_v2
+```
+
 ### Enable SSL/TLS
 ```bash
 # Generate self-signed cert (for testing)

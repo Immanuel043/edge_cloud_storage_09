@@ -109,11 +109,21 @@ def nonce_v2(key: bytes, content_hash_hex: str, compressed: bool) -> bytes:
     return hmac.new(key, msg, hashlib.sha256).digest()[:NONCE_LEN]
 
 
+def seal_block_v2(
+    stored: bytes, key: bytes, content_hash_hex: str, compressed: bool = False
+) -> bytes:
+    """Encrypt the on-disk form of a block (zstd frame if ``compressed``).
+
+    Byte-identical to the Rust data plane. Returns nonce || tag || ciphertext.
+    """
+    nonce = nonce_v2(key, content_hash_hex, compressed)
+    ct_tag = AESGCM(key).encrypt(nonce, stored, None)
+    return nonce + ct_tag[-TAG_LEN:] + ct_tag[:-TAG_LEN]
+
+
 def encrypt_block_v2(plaintext: bytes, key: bytes, content_hash_hex: str) -> bytes:
     """Python fallback encrypt (no compression). Returns nonce || tag || ciphertext."""
-    nonce = nonce_v2(key, content_hash_hex, compressed=False)
-    ct_tag = AESGCM(key).encrypt(nonce, plaintext, None)
-    return nonce + ct_tag[-TAG_LEN:] + ct_tag[:-TAG_LEN]
+    return seal_block_v2(plaintext, key, content_hash_hex, compressed=False)
 
 
 def decrypt_block(encrypted: bytes, key: bytes) -> bytes:

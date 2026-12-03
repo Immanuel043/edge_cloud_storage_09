@@ -29,6 +29,22 @@ def is_compressed_on_disk(path: str) -> bool:
     return os.path.exists(path + ZST_SIDECAR)
 
 
+def mark_compression(path: str, compressed: bool) -> None:
+    """Keep the ``.zst`` sidecar in sync with how the block was just written.
+
+    The sidecar tells later uploads that reuse the block whether to decompress.
+    A stale sidecar (block rewritten uncompressed after GC) would corrupt reads.
+    """
+    marker = path + ZST_SIDECAR
+    try:
+        if compressed:
+            open(marker, "wb").close()
+        elif os.path.exists(marker):
+            os.remove(marker)
+    except OSError:
+        pass
+
+
 def stored_block_map(chunk_info: Optional[dict]) -> Dict[str, dict]:
     return {b["hash"]: b for b in (chunk_info or {}).get("stored_blocks") or []}
 

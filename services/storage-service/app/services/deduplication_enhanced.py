@@ -107,20 +107,8 @@ def _classify_blocks(
     )
 
 
-def _mark_compression(cas_path: str, compressed: bool) -> None:
-    """Keep the ``.zst`` sidecar in sync with how the block was just written.
-
-    The sidecar tells later uploads that reuse the block whether to decompress.
-    A stale sidecar (block rewritten uncompressed after GC) would corrupt reads.
-    """
-    marker = cas_path + cas_layout.ZST_SIDECAR
-    try:
-        if compressed:
-            open(marker, "wb").close()
-        elif os.path.exists(marker):
-            os.remove(marker)
-    except OSError:
-        pass
+# Kept as a module-level name for callers/tests.
+_mark_compression = cas_layout.mark_compression
 
 
 def _keyed_addresses(user_id: str, content_hashes: list) -> list:
