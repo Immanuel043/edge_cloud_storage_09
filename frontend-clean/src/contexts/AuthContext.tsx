@@ -86,7 +86,9 @@ export const useAuth = (): AuthContextValue => {
       password,
       kdf_salt,
       kdf_iterations,
-      kdf_algorithm as 'argon2id' | 'pbkdf2'
+      kdf_algorithm as 'argon2id' | 'pbkdf2',
+      kdf_memory,
+      kdfParams.kdf_parallelism
     );
 
     // Step 3: Login

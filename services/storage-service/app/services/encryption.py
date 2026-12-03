@@ -7,6 +7,7 @@ import platform
 import subprocess
 from typing import Union
 
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
@@ -322,7 +323,8 @@ class EncryptionService:
         else:
             try:
                 return self._decrypt_gcm_software(file_key, nonce, ct, aad_rust)
-            except ValueError:
+            except InvalidTag:
+                # cryptography raises InvalidTag (not ValueError) on auth failure
                 aad_legacy = str(chunk_index).encode()
                 return self._decrypt_gcm_software(file_key, nonce, ct, aad_legacy)
 

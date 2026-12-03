@@ -37,7 +37,8 @@ import {
 // Import Argon2id functions from V2
 import {
   deriveKeyArgon2id,
-  getArgon2Memory,
+  deriveKeyArgon2idWithParams,
+  normalizeArgon2Params,
   ZK_CONSTANTS_V2,
   deriveMetadataKey,
   encryptAESGCM as encryptAESGCMv2,
@@ -71,6 +72,8 @@ interface ZKData {
   encryptedMasterKey: string;
   kdfAlgorithm?: 'argon2id' | 'pbkdf2';
   kdfIterations?: number;
+  kdfMemory?: number;
+  kdfParallelism?: number;
   masterKeyIV?: string;
   kdf_iv?: string;
 }
@@ -264,8 +267,10 @@ export async function generateZKRegistrationData(password: string): Promise<ZKRe
   // Generate salt for password derivation
   const salt = generateSalt();
 
-  // Derive key from password using Argon2id (memory-hard, GPU-resistant)
-  const derivedKey = await deriveKeyArgon2id(password, salt);
+  // Derive key from password using Argon2id (memory-hard, GPU-resistant).
+  // Record the parameters actually used (memory may have fallen back on low-RAM devices).
+  const kdf = await deriveKeyArgon2idWithParams(password, salt);
+  const derivedKey = kdf.key;
 
   // Hash the derived key (server stores this, never the key itself)
   const passwordHash = hashDerivedKey(derivedKey);
@@ -280,17 +285,14 @@ export async function generateZKRegistrationData(password: string): Promise<ZKRe
   zkSession.setMasterKey(masterKey);
   zkSession.setDerivedKey(derivedKey);
 
-  // Get Argon2 parameters used
-  const argon2Memory = getArgon2Memory();
-
   return {
     passwordHash,
     encryptedMasterKey,
     kdfSalt: bytesToHexString(salt),
     kdfAlgorithm: 'argon2id', // New registrations use Argon2id
-    kdfIterations: ZK_CONSTANTS_V2.ARGON2_ITERATIONS,
-    kdfMemory: argon2Memory,
-    kdfParallelism: ZK_CONSTANTS_V2.ARGON2_PARALLELISM,
+    kdfIterations: kdf.iterations,
+    kdfMemory: kdf.memory,
+    kdfParallelism: kdf.parallelism,
     masterKeyIV: iv,
   };
 }
@@ -333,6 +335,8 @@ export async function unlockZKSession(password: string, zkData: ZKData): Promise
         encryptedMasterKey,
         kdfAlgorithm = 'argon2id',
         kdfIterations = ZK_CONSTANTS.KDF_ITERATIONS,
+        kdfMemory,
+        kdfParallelism,
       } = zkData;
 
       if (!kdfSalt) {
@@ -351,7 +355,17 @@ export async function unlockZKSession(password: string, zkData: ZKData): Promise
                 (kdfSalt.match(/.{1,2}/g) || []).map((byte) => parseInt(byte, 16))
               )
             : kdfSalt;
-        derivedKey = await deriveKeyArgon2id(password, saltBytes);
+        // Use the STORED Argon2 params; browser-detected defaults would derive a
+        // different key on another device (e.g. registered on iOS, login on desktop).
+        derivedKey = await deriveKeyArgon2id(
+          password,
+          saltBytes,
+          normalizeArgon2Params({
+            iterations: kdfIterations,
+            memory: kdfMemory ?? null,
+            parallelism: kdfParallelism ?? null,
+          })
+        );
       } else {
         derivedKey = deriveKeyFromPassword(password, kdfSalt, kdfIterations);
       }
@@ -412,7 +426,9 @@ export async function getPasswordHashForLogin(
   password: string,
   kdfSalt: string,
   kdfIterations: number = ZK_CONSTANTS.KDF_ITERATIONS,
-  kdfAlgorithm: 'argon2id' | 'pbkdf2' = 'argon2id'
+  kdfAlgorithm: 'argon2id' | 'pbkdf2' = 'argon2id',
+  kdfMemory?: number | null,
+  kdfParallelism?: number | null
 ): Promise<string> {
   let derivedKey: Uint8Array;
 
@@ -423,7 +439,15 @@ export async function getPasswordHashForLogin(
       typeof kdfSalt === 'string'
         ? new Uint8Array((kdfSalt.match(/.{1,2}/g) || []).map((byte) => parseInt(byte, 16)))
         : kdfSalt;
-    derivedKey = await deriveKeyArgon2id(password, saltBytes);
+    derivedKey = await deriveKeyArgon2id(
+      password,
+      saltBytes,
+      normalizeArgon2Params({
+        iterations: kdfIterations,
+        memory: kdfMemory ?? null,
+        parallelism: kdfParallelism ?? null,
+      })
+    );
   } else {
     // Use PBKDF2 (fallback for low-memory devices)
     console.log('[ZK] Login: Using PBKDF2 for key derivation (low-memory fallback)');
@@ -528,8 +552,9 @@ export async function reEncryptMasterKeyWithNewPassword(
   // Generate new salt for password derivation
   const salt = generateSalt();
 
-  // Derive key from new password using Argon2id
-  const derivedKey = await deriveKeyArgon2id(newPassword, salt);
+  // Derive key from new password using Argon2id (record params actually used)
+  const kdf = await deriveKeyArgon2idWithParams(newPassword, salt);
+  const derivedKey = kdf.key;
 
   // Hash the derived key (server stores this)
   const passwordHash = hashDerivedKey(derivedKey);
@@ -540,17 +565,14 @@ export async function reEncryptMasterKeyWithNewPassword(
   // Update session with new derived key
   zkSession.setDerivedKey(derivedKey);
 
-  // Get Argon2 parameters used
-  const argon2Memory = getArgon2Memory();
-
   return {
     passwordHash,
     encryptedMasterKey,
     kdfSalt: bytesToHexString(salt),
     kdfAlgorithm: 'argon2id',
-    kdfIterations: ZK_CONSTANTS_V2.ARGON2_ITERATIONS,
-    kdfMemory: argon2Memory,
-    kdfParallelism: ZK_CONSTANTS_V2.ARGON2_PARALLELISM,
+    kdfIterations: kdf.iterations,
+    kdfMemory: kdf.memory,
+    kdfParallelism: kdf.parallelism,
     masterKeyIV: iv,
   };
 }

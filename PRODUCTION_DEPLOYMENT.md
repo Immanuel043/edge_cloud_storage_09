@@ -260,7 +260,8 @@ docker compose restart storage-service
 ```bash
 # Generate self-signed cert (for testing)
 mkdir -p infrastructure/ssl
-openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
+openssl req -x509 -nodes -days 365 \
+  -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
   -keyout infrastructure/ssl/nginx.key \
   -out infrastructure/ssl/nginx.crt
 

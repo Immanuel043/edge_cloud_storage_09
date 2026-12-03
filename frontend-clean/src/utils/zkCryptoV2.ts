@@ -218,15 +218,49 @@ async function getArgon2(): Promise<Argon2Module> {
 export interface Argon2Options {
   iterations?: number;
   parallelism?: number;
+  /**
+   * Memory cost in KiB. When set (login/unlock), exactly this value is used and
+   * there is NO fallback: any other value would derive a different key and lock
+   * the user out. Leave unset only when creating a new key (registration /
+   * password change), and persist the `memory` returned by deriveKeyArgon2idWithParams.
+   */
+  memory?: number;
+}
+
+export interface Argon2DerivationResult {
+  key: Uint8Array;
+  /** Memory cost (KiB) actually used — must be stored as kdf_memory. */
+  memory: number;
+  iterations: number;
+  parallelism: number;
+}
+
+/**
+ * Sanitize Argon2 params coming from the server. Older accounts may carry a
+ * PBKDF2-style iteration count (e.g. 600000) or null memory.
+ */
+export function normalizeArgon2Params(params: {
+  iterations?: number | null;
+  memory?: number | null;
+  parallelism?: number | null;
+}): Argon2Options {
+  const it = params.iterations;
+  const opts: Argon2Options = {
+    iterations: it && it >= 1 && it <= 10 ? it : ZK_CONSTANTS_V2.ARGON2_ITERATIONS,
+    parallelism: params.parallelism ?? ZK_CONSTANTS_V2.ARGON2_PARALLELISM,
+  };
+  if (params.memory) {
+    opts.memory = params.memory;
+  }
+  return opts;
 }
 
 /**
  * Derive a key from password using Argon2id
- * Falls back to lower memory if allocation fails
  *
  * @param password - User password
  * @param salt - Salt (32 bytes)
- * @param options - Optional overrides
+ * @param options - Stored KDF params (pass `memory` on login!)
  * @returns Derived key (32 bytes)
  * @throws {Error} If Argon2id fails completely
  */
@@ -235,6 +269,19 @@ export async function deriveKeyArgon2id(
   salt: Uint8Array,
   options: Argon2Options = {}
 ): Promise<Uint8Array> {
+  return (await deriveKeyArgon2idWithParams(password, salt, options)).key;
+}
+
+/**
+ * Derive a key with Argon2id and report the exact parameters used.
+ * Without `options.memory`, falls back to lower memory if allocation fails
+ * (registration only) — the returned `memory` reflects what was really used.
+ */
+export async function deriveKeyArgon2idWithParams(
+  password: string,
+  salt: Uint8Array,
+  options: Argon2Options = {}
+): Promise<Argon2DerivationResult> {
   const argon2 = await getArgon2();
 
   const memoryLevels = [
@@ -243,9 +290,18 @@ export async function deriveKeyArgon2id(
     16384,                                       // 16 MiB (emergency)
   ];
 
-  // Start with browser-appropriate memory
-  const startIndex = memoryLevels.indexOf(getArgon2Memory());
-  const levelsToTry = memoryLevels.slice(Math.max(0, startIndex));
+  let levelsToTry: number[];
+  if (options.memory !== undefined) {
+    // Must reproduce the stored parameters exactly — no fallback.
+    levelsToTry = [options.memory];
+  } else {
+    // Start with browser-appropriate memory
+    const startIndex = memoryLevels.indexOf(getArgon2Memory());
+    levelsToTry = memoryLevels.slice(Math.max(0, startIndex));
+  }
+
+  const iterations = options.iterations ?? ZK_CONSTANTS_V2.ARGON2_ITERATIONS;
+  const parallelism = options.parallelism ?? ZK_CONSTANTS_V2.ARGON2_PARALLELISM;
 
   // argon2-browser uses numeric types: Argon2d=0, Argon2i=1, Argon2id=2
   const ARGON2ID_TYPE = argon2.ArgonType?.Argon2id ?? 2;
@@ -255,14 +311,14 @@ export async function deriveKeyArgon2id(
       const result = await argon2.hash({
         pass: password,
         salt: salt,
-        time: options.iterations ?? ZK_CONSTANTS_V2.ARGON2_ITERATIONS,
+        time: iterations,
         mem: memory,
-        parallelism: options.parallelism ?? ZK_CONSTANTS_V2.ARGON2_PARALLELISM,
+        parallelism,
         hashLen: ZK_CONSTANTS_V2.KEY_LENGTH,
         type: ARGON2ID_TYPE,
       });
 
-      return new Uint8Array(result.hash);
+      return { key: new Uint8Array(result.hash), memory, iterations, parallelism };
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       const isMemoryError =

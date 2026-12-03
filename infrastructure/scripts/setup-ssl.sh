@@ -38,7 +38,10 @@ case $CERT_TYPE in
 
         echo "Generating self-signed certificate for $DOMAIN..."
 
-        openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
+        # ECDSA P-256 instead of RSA-2048: ~128-bit security (RSA-2048 is ~112-bit),
+        # much smaller keys/signatures and faster handshakes.
+        openssl req -x509 -nodes -days 365 \
+            -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
             -keyout "$SSL_DIR/privkey.pem" \
             -out "$SSL_DIR/fullchain.pem" \
             -subj "/C=US/ST=State/L=City/O=Organization/CN=$DOMAIN" \
@@ -134,6 +137,8 @@ EOF
                 --email "$EMAIL" \
                 --agree-tos \
                 --no-eff-email \
+                --key-type ecdsa \
+                --elliptic-curve secp256r1 \
                 --force-renewal \
                 -d "$DOMAIN"
 

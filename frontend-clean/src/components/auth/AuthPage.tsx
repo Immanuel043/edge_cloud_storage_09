@@ -552,7 +552,9 @@ const AuthPage: React.FC = () => {
           pendingFormData.password,
           kdfParams.kdf_salt,
           kdfParams.kdf_iterations,
-          kdfParams.kdf_algorithm as 'argon2id' | 'pbkdf2'
+          kdfParams.kdf_algorithm as 'argon2id' | 'pbkdf2',
+          kdfParams.kdf_memory,
+          kdfParams.kdf_parallelism
         );
         const loginResponse = await zkAuthService.loginZK(pendingFormData.email, passwordHash);
 
