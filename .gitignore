@@ -125,3 +125,6 @@ frontend-clean/.cache/
 # Monitoring Data
 prometheus_data/
 grafana_data/
+
+# TypeScript incremental build cache
+*.tsbuildinfo
