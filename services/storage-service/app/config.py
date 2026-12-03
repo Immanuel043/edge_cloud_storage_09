@@ -370,10 +370,26 @@ class Settings:
 
         # Check encryption master key
         if not self.ENCRYPTION_MASTER_KEY:
+            # The fallback ties every wrapped file key (and the dedup secret) to
+            # SECRET_KEY: rotating the JWT secret would make all stored files
+            # unreadable. Refuse that in production.
+            migrate_hint = (
+                "For an EXISTING deployment do NOT generate a new key (files would become "
+                "unreadable): export the key currently derived from SECRET_KEY with "
+                "`python scripts/export_derived_master_key.py` and set ENCRYPTION_MASTER_KEY "
+                "to its output. For a new deployment: openssl rand -base64 32"
+            )
+            if self.is_production:
+                error_msg = (
+                    "CRITICAL SECURITY ERROR: ENCRYPTION_MASTER_KEY must be set when "
+                    "ENVIRONMENT=production. " + migrate_hint
+                )
+                logger.error(error_msg)
+                raise ValueError(error_msg)
             logger.warning("=" * 80)
             logger.warning("⚠️  ENCRYPTION_MASTER_KEY not set - deriving from SECRET_KEY")
-            logger.warning("⚠️  For better security, set a dedicated ENCRYPTION_MASTER_KEY")
-            logger.warning("⚠️  Generate with: openssl rand -base64 32")
+            logger.warning("⚠️  Rotating SECRET_KEY would then make stored files unreadable.")
+            logger.warning("⚠️  %s", migrate_hint)
             logger.warning("=" * 80)
         else:
             # Validate it's valid base64 and correct length
