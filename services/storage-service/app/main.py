@@ -73,6 +73,12 @@ async def lifespan(app: FastAPI):
         print("⚠️  This should NEVER be enabled in production")
         print("=" * 80 + "\n")
 
+    # Refuse to start if an encryption key changed under existing data
+    # (would otherwise surface later as per-file decryption failures).
+    from .services.key_fingerprint import check_keys
+
+    check_keys(settings.STORAGE_ROOT)
+
     # Initialize Redis
     try:
         await init_redis()
