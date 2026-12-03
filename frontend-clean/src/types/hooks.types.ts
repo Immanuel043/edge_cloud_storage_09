@@ -67,6 +67,7 @@ export interface SecureVideoMetadata {
   file_key_iv: string;
   file_size: number;
   chunk_size?: number; // Optional, defaults to 1MB if not provided
+  metadata_binding?: number; // 1 = file key AAD-bound to the file id
 }
 
 // Secure video player state

@@ -9,6 +9,7 @@
 
 import { ZK_SERVICE_URL, CHUNK_SIZE } from '../../config/constants';
 import { prepareFileForDecryption, decryptFileChunk } from '../zkEncryptionService';
+import { bindingId } from '../../utils/zkCryptoV2';
 import { getWorkerPool } from '../zkDecryptWorkerPool';
 
 interface FileMetadata {
@@ -16,6 +17,8 @@ interface FileMetadata {
   file_key_iv: string;
   file_size: number;
   chunk_size?: number;
+  /** 1 = file key is AAD-bound to the file id */
+  metadata_binding?: number;
 }
 
 interface ChunkManagerOptions {
@@ -152,7 +155,8 @@ export class ChunkManager {
     try {
       const decryptedFileKey = prepareFileForDecryption(
         this.metadata.encrypted_file_key,
-        this.metadata.file_key_iv
+        this.metadata.file_key_iv,
+        bindingId(this.fileId, this.metadata.metadata_binding)
       );
       // Create defensive copy to ensure it's independent and won't be affected by external clearing
       this.fileKey = new Uint8Array(decryptedFileKey);
@@ -227,7 +231,8 @@ export class ChunkManager {
       try {
         const decryptedFileKey = prepareFileForDecryption(
           this.metadata.encrypted_file_key,
-          this.metadata.file_key_iv
+          this.metadata.file_key_iv,
+          bindingId(this.fileId, this.metadata.metadata_binding)
         );
         // Create defensive copy
         this.fileKey = new Uint8Array(decryptedFileKey);

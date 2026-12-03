@@ -16,6 +16,7 @@ import { requestCache } from '../../utils/requestCache';
 import { getMigrationStats, needsMigration } from '../../utils/zkMigration';
 import { UploadError, cancelUpload as zkCancelUpload } from '../../services/zkAuthService';
 import { terminateEncryptWorkerPool } from '../../workers/zkEncryptWorkerPool';
+import { boundFileId } from '../../utils/zkCryptoV2';
 import { terminateWorkerPool as terminateDecryptWorkerPool } from '../../workers/zkCryptoWorkerPool';
 import type {
   FileItem,
@@ -210,6 +211,7 @@ export const ZKStorageProvider: React.FC<ZKStorageProviderProps> = ({ children }
             updated_at: metadata.created_at,
             is_encrypted: true,
             encryption_version: metadata.encryption_version,
+            metadata_binding: metadata.metadata_binding,
             encrypted_file_key: metadata.encrypted_file_key,
             file_key_iv: metadata.file_key_iv,
             encrypted_file_name: metadata.encrypted_file_name,
@@ -221,7 +223,8 @@ export const ZKStorageProvider: React.FC<ZKStorageProviderProps> = ({ children }
             const decryptedName = zkEncryptionService.decryptFilenameSafe(
               metadata.encrypted_file_name,
               metadata.file_name_iv,
-              `Encrypted File ${metadata.file_id.slice(0, 8)}`
+              `Encrypted File ${metadata.file_id.slice(0, 8)}`,
+              boundFileId(metadata)
             );
             file.name = decryptedName;
           } else {
@@ -405,6 +408,7 @@ export const ZKStorageProvider: React.FC<ZKStorageProviderProps> = ({ children }
       file_key_iv: file.file_key_iv,
       mime_type: file.mime_type,
       chunk_size: file.chunk_size || 32 * 1024 * 1024, // 32MB default
+      ...(file.metadata_binding !== undefined && { metadata_binding: file.metadata_binding }),
     };
 
     // Use streaming for large files (≥50MB)
@@ -452,7 +456,8 @@ export const ZKStorageProvider: React.FC<ZKStorageProviderProps> = ({ children }
           ? zkEncryptionService.decryptFilenameSafe(
               metadata.encrypted_file_name,
               metadata.file_name_iv,
-              `Encrypted File ${metadata.file_id.slice(0, 8)}`
+              `Encrypted File ${metadata.file_id.slice(0, 8)}`,
+              boundFileId(metadata)
             )
           : `Encrypted File ${metadata.file_id.slice(0, 8)}`;
 
@@ -465,6 +470,7 @@ export const ZKStorageProvider: React.FC<ZKStorageProviderProps> = ({ children }
           updated_at: metadata.created_at,
           is_encrypted: true,
           encryption_version: metadata.encryption_version,
+          metadata_binding: metadata.metadata_binding,
           encrypted_file_key: metadata.encrypted_file_key,
           file_key_iv: metadata.file_key_iv,
           encrypted_file_name: metadata.encrypted_file_name,
@@ -567,6 +573,7 @@ export const ZKStorageProvider: React.FC<ZKStorageProviderProps> = ({ children }
         file_key_iv: file.file_key_iv!,
         mime_type: file.mime_type,
         chunk_size: file.chunk_size || 32 * 1024 * 1024,
+        ...(file.metadata_binding !== undefined && { metadata_binding: file.metadata_binding }),
       };
 
       // TODO: Implement blob-based migration

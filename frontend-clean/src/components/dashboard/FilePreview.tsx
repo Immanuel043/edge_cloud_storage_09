@@ -343,6 +343,7 @@ const FilePreview: React.FC<FilePreviewProps> = ({ file, onClose, darkMode }) =>
           file_size: number;
           chunk_size?: number;
           mime_type: string;
+          metadata_binding?: number;
         } = {
           encrypted_file_key: file.encrypted_file_key || '',
           file_key_iv: file.file_key_iv || '',
@@ -351,6 +352,9 @@ const FilePreview: React.FC<FilePreviewProps> = ({ file, onClose, darkMode }) =>
         };
         if (file.chunk_size !== undefined) {
           fileMetadata.chunk_size = file.chunk_size;
+        }
+        if (typeof file.metadata_binding === 'number') {
+          fileMetadata.metadata_binding = file.metadata_binding;
         }
         const result = await zkStorageService.previewZKFile(
           file.id,

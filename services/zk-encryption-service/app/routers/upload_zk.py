@@ -27,7 +27,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 import httpx
 
 from app.config import settings
@@ -46,6 +46,10 @@ class InitUploadRequest(BaseModel):
     """Request to initialize ZK upload"""
     # V2: Pre-generated uploadId for AAD (optional - server generates if not provided)
     upload_id: Optional[str] = None
+    # Client-chosen file id. Required with metadata_binding=1: the encrypted
+    # filename and file key are AAD-bound to it before the request is sent.
+    file_id: Optional[str] = None
+    metadata_binding: int = Field(default=0, ge=0, le=1)
 
     # Encrypted filename (client-side encrypted with filename key derived from master key)
     encrypted_file_name: str = Field(..., max_length=1024)  # Base64 encoded encrypted filename
@@ -198,9 +202,9 @@ async def initialize_upload(
         filename_encrypted=True  # Filename is now encrypted client-side
     )
 
-    # Check storage quota
+    # Check storage quota (sum of all live files, not one row's size)
     total_usage = await db.scalar(
-        select(ZKObject.file_size).where(
+        select(func.coalesce(func.sum(ZKObject.file_size), 0)).where(
             ZKObject.user_id == user.id,
             ZKObject.is_deleted == False
         )
@@ -213,7 +217,26 @@ async def initialize_upload(
         )
 
     # Create file record
-    file_id = uuid4()
+    if request_data.metadata_binding and not request_data.file_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="file_id is required when metadata_binding=1"
+        )
+    if request_data.file_id:
+        try:
+            file_id = UUID(request_data.file_id)
+        except ValueError:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid file_id format"
+            )
+        if await db.get(ZKObject, file_id) is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="file_id already exists"
+            )
+    else:
+        file_id = uuid4()
     # V2: Use client-provided uploadId for AAD, or generate one
     if request_data.upload_id:
         try:
@@ -265,6 +288,7 @@ async def initialize_upload(
         file_key_iv=request_data.file_key_iv,
         encryption_algorithm=request_data.encryption_algorithm,
         encryption_version=request_data.encryption_version,
+        metadata_binding=request_data.metadata_binding,
 
         # Thumbnail (encrypted client-side)
         encrypted_thumbnail=encrypted_thumbnail,

@@ -9,6 +9,7 @@ import { ZK_SERVICE_URL } from '../config/constants';
 import * as zkEncryptionService from './zkEncryptionService';
 import { getWorkerPool } from './zkDecryptWorkerPool';
 
+import { bindingId } from '../utils/zkCryptoV2';
 // ==================== Type Definitions ====================
 
 export interface FileMetadata {
@@ -19,6 +20,8 @@ export interface FileMetadata {
   mime_type?: string;
   chunk_size?: number;
   encryption_version?: number;
+  /** 1 = encrypted name/file key are AAD-bound to the file id */
+  metadata_binding?: number;
 }
 
 export interface DownloadResult {
@@ -95,7 +98,8 @@ class ZKStorageService {
       console.log('[ZK Download] Decrypting file key...');
       const fileKey = zkEncryptionService.prepareFileForDecryption(
         metadata.encrypted_file_key!,
-        metadata.file_key_iv!
+        metadata.file_key_iv!,
+        bindingId(fileId, metadata.metadata_binding)
       );
 
       // 3. Determine number of chunks
@@ -261,7 +265,8 @@ class ZKStorageService {
       console.log('[ZK Download] Decrypting file key...');
       const fileKey = zkEncryptionService.prepareFileForDecryption(
         metadata.encrypted_file_key!,
-        metadata.file_key_iv!
+        metadata.file_key_iv!,
+        bindingId(fileId, metadata.metadata_binding)
       );
 
       // 3. Determine number of chunks
@@ -406,7 +411,8 @@ class ZKStorageService {
       console.log('[ZK Preview] Decrypting file key...');
       const fileKey = zkEncryptionService.prepareFileForDecryption(
         metadata.encrypted_file_key,
-        metadata.file_key_iv
+        metadata.file_key_iv,
+        bindingId(fileId, metadata.metadata_binding)
       );
       console.log('[ZK Preview] File key decrypted, length:', fileKey.length);
 

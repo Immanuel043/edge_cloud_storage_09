@@ -15,6 +15,7 @@ import * as zkEncryptionService from './zkEncryptionService';
 import { ZK_SERVICE_URL } from '../config/constants';
 import { generateEncryptedThumbnail, supportsThumbnail } from '../utils/zkThumbnails';
 import { generateUploadId } from '../utils/zkCrypto';
+import { METADATA_BINDING_V1 } from '../utils/zkCryptoV2';
 
 const API_BASE_URL = ZK_SERVICE_URL;
 
@@ -22,6 +23,8 @@ const API_BASE_URL = ZK_SERVICE_URL;
 
 interface UploadInitZKRequest {
   upload_id: string;
+  file_id: string;
+  metadata_binding: number;
   encrypted_file_name: string;
   file_name_iv: string;
   file_size: number;
@@ -143,12 +146,16 @@ class ZKUploadService {
     const uploadId = generateUploadId();
     console.log('[ZK Upload] Generated uploadId for V2 AAD:', uploadId);
 
+    // Choose the file id up front so the encrypted file key and filename can be
+    // AAD-bound to it (the server cannot later swap them between files).
+    const fileId = crypto.randomUUID();
+
     // Generate file key and encrypt with master key
-    const zkPrepResult = await zkEncryptionService.prepareFileForEncryption(file);
+    const zkPrepResult = await zkEncryptionService.prepareFileForEncryption(file, null, fileId);
     const { fileKey, encryptedFileKey, fileKeyIV } = zkPrepResult;
 
     // Encrypt filename with master key
-    const { encryptedFilename, filenameIV } = zkEncryptionService.encryptFilename(file.name);
+    const { encryptedFilename, filenameIV } = zkEncryptionService.encryptFilename(file.name, fileId);
 
     // Generate encrypted thumbnail (if supported and requested)
     let encryptedThumbnail: string | null = null;
@@ -170,6 +177,8 @@ class ZKUploadService {
     // Call ZK upload init endpoint with pre-generated uploadId
     const requestBody: UploadInitZKRequest = {
       upload_id: uploadId,
+      file_id: fileId,
+      metadata_binding: METADATA_BINDING_V1,
       encrypted_file_name: encryptedFilename,
       file_name_iv: filenameIV,
       file_size: file.size,
@@ -199,6 +208,10 @@ class ZKUploadService {
     }
 
     const initData = (await response.json()) as UploadInitResponse;
+    if (initData.file_id.toLowerCase() !== fileId) {
+      // The name and key are bound to fileId; any other id would make them undecryptable.
+      throw new Error('ZK upload init returned an unexpected file id');
+    }
 
     // Compute total_chunks from file size and chunk_size
     const chunkSize = initData.chunk_size || 1024 * 1024;

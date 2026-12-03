@@ -26,6 +26,7 @@ import {
 } from '../../utils/helpers';
 import { decryptThumbnail, createThumbnailUrl } from '../../utils/zkThumbnails';
 import { prepareFileForDecryption, isZKSessionUnlocked } from '../../services/zkEncryptionService';
+import { bindingId } from '../../utils/zkCryptoV2';
 import { bytesToBase64 } from '../../utils/zkCryptoV2';
 import { runPreviewRequest } from '../../utils/previewRequestLimiter';
 import { apiFetch } from '../../utils/apiFetch';
@@ -404,7 +405,14 @@ const FileThumbnailInner: React.FC<FileThumbnailProps> = ({
               return;
             }
 
-            const fileKey = prepareFileForDecryption(file.encrypted_file_key, file.file_key_iv);
+            const fileKey = prepareFileForDecryption(
+              file.encrypted_file_key,
+              file.file_key_iv,
+              bindingId(
+                String(file.id || file.file_id),
+                file.metadata_binding
+              )
+            );
             if (!fileKey) {
               throw new Error('Failed to decrypt file key');
             }

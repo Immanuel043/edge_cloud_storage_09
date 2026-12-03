@@ -12,6 +12,8 @@ export interface FileItem {
   is_encrypted?: boolean;
   encryption_mode?: string;
   encryption_version?: number;
+  /** 1 = encrypted name/file key are AAD-bound to `id` */
+  metadata_binding?: number | undefined;
   encrypted_file_key?: string;
   file_key_iv?: string;
   folder_id?: string | null;

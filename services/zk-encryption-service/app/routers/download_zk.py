@@ -58,6 +58,8 @@ class FileMetadataResponse(BaseModel):
     file_hash: Optional[str]
     # Migration fields
     encryption_version: Optional[int] = 2  # 1=V1, 2=V2 (HKDF+AAD)
+    # 1 = filename and file key are AAD-bound to file_id (client must verify)
+    metadata_binding: int = 0
     is_encrypted: bool = True  # ZK files are always encrypted
 
 
@@ -202,6 +204,7 @@ async def list_files(
             uploaded_at=file_obj.uploaded_at.isoformat() if file_obj.uploaded_at else None,
             file_hash=file_obj.content_hash,
             encryption_version=file_obj.encryption_version,
+            metadata_binding=getattr(file_obj, "metadata_binding", 0) or 0,
             is_encrypted=True
         ))
 
@@ -279,7 +282,9 @@ async def get_file_metadata(
         chunk_size=chunk_size,
         total_chunks=total_chunks,
         uploaded_at=file_obj.uploaded_at.isoformat() if file_obj.uploaded_at else None,
-        file_hash=file_obj.content_hash
+        file_hash=file_obj.content_hash,
+        encryption_version=file_obj.encryption_version,
+        metadata_binding=getattr(file_obj, "metadata_binding", 0) or 0,
     )
 
 

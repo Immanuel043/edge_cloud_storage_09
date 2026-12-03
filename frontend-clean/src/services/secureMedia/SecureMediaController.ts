@@ -52,6 +52,7 @@ interface FileMetadata {
   file_key_iv: string;
   file_size: number;
   chunk_size?: number;
+  metadata_binding?: number;
 }
 
 interface MediaError {

@@ -648,6 +648,75 @@ export function decryptMetadata(encryptedMetadataB64: string, masterKey: Uint8Ar
   return JSON.parse(decoder.decode(plaintext)) as FileMetadata;
 }
 
+// ==================== Metadata Binding (file id AAD) ====================
+
+/** Value of `metadata_binding` for files whose name and file key are bound to their id. */
+export const METADATA_BINDING_V1 = 1;
+
+export type MetadataKind = 'name' | 'filekey';
+
+/**
+ * AAD that binds an encrypted filename / file key to its file id, so the server
+ * cannot swap these ciphertexts between files (or present one file's key as
+ * another's). The id is chosen by the client before encrypting.
+ */
+export function metadataAAD(kind: MetadataKind, fileId: string): Uint8Array {
+  return utf8ToBytes(`ecs-zk-meta-v1\0${kind}\0${fileId.toLowerCase()}`);
+}
+
+/** Bound file id for a file record, or undefined for legacy (unbound) files. */
+export function boundFileId(file: {
+  metadata_binding?: number | null;
+  file_id?: string;
+  id?: string;
+}): string | undefined {
+  if (file.metadata_binding !== METADATA_BINDING_V1) return undefined;
+  const id = file.file_id ?? file.id;
+  if (!id) throw new Error('Bound file is missing its id');
+  return id;
+}
+
+/** `fileId` when the record is bound (metadata_binding = 1), else undefined. */
+export function bindingId(fileId: string, binding?: number | null): string | undefined {
+  return binding === METADATA_BINDING_V1 ? fileId : undefined;
+}
+
+function joinCtTag(ciphertext: Uint8Array, tag: Uint8Array): Uint8Array {
+  const combined = new Uint8Array(ciphertext.length + tag.length);
+  combined.set(ciphertext);
+  combined.set(tag, ciphertext.length);
+  return combined;
+}
+
+/** Wrap a file key with the master key, AAD-bound to `fileId`. */
+export function encryptFileKeyBound(
+  fileKey: Uint8Array,
+  masterKey: Uint8Array,
+  fileId: string
+): { encryptedFileKey: string; iv: string } {
+  const { ciphertext, iv, tag } = encryptAESGCM(fileKey, masterKey, metadataAAD('filekey', fileId));
+  return { encryptedFileKey: bytesToBase64(joinCtTag(ciphertext, tag)), iv: bytesToBase64(iv) };
+}
+
+/** Unwrap a file key that was bound to `fileId`; throws if it belongs to another file. */
+export function decryptFileKeyBound(
+  encryptedFileKeyB64: string,
+  masterKey: Uint8Array,
+  ivB64: string,
+  fileId: string
+): Uint8Array {
+  const encrypted = base64ToBytes(encryptedFileKeyB64);
+  const ciphertext = encrypted.slice(0, -ZK_CONSTANTS_V2.GCM_TAG_LENGTH);
+  const tag = encrypted.slice(-ZK_CONSTANTS_V2.GCM_TAG_LENGTH);
+  return decryptAESGCM(
+    ciphertext,
+    masterKey,
+    base64ToBytes(ivB64),
+    tag,
+    metadataAAD('filekey', fileId)
+  );
+}
+
 // ==================== Filename Encryption ====================
 
 interface EncryptedFilename {
@@ -661,11 +730,16 @@ interface EncryptedFilename {
  * @param masterKey
  * @returns { encryptedFilename, filenameIV } - Base64 encoded
  */
-export function encryptFilename(filename: string, masterKey: Uint8Array): EncryptedFilename {
+export function encryptFilename(
+  filename: string,
+  masterKey: Uint8Array,
+  fileId?: string
+): EncryptedFilename {
   const filenameKey = deriveFilenameKey(masterKey);
   const plaintext = utf8ToBytes(filename);
 
-  const { ciphertext, iv, tag } = encryptAESGCM(plaintext, filenameKey);
+  const aad = fileId ? metadataAAD('name', fileId) : null;
+  const { ciphertext, iv, tag } = encryptAESGCM(plaintext, filenameKey, aad);
 
   // Combine ciphertext + tag
   const combined = new Uint8Array(ciphertext.length + tag.length);
@@ -688,7 +762,8 @@ export function encryptFilename(filename: string, masterKey: Uint8Array): Encryp
 export function decryptFilename(
   encryptedFilenameB64: string,
   filenameIVB64: string,
-  masterKey: Uint8Array
+  masterKey: Uint8Array,
+  fileId?: string
 ): string {
   const encrypted = base64ToBytes(encryptedFilenameB64);
   const iv = base64ToBytes(filenameIVB64);
@@ -697,7 +772,8 @@ export function decryptFilename(
   const tag = encrypted.slice(-ZK_CONSTANTS_V2.GCM_TAG_LENGTH);
 
   const filenameKey = deriveFilenameKey(masterKey);
-  const plaintext = decryptAESGCM(ciphertext, filenameKey, iv, tag);
+  const aad = fileId ? metadataAAD('name', fileId) : null;
+  const plaintext = decryptAESGCM(ciphertext, filenameKey, iv, tag, aad);
 
   const decoder = new TextDecoder();
   return decoder.decode(plaintext);
@@ -798,6 +874,10 @@ export default {
   decryptMetadata,
   encryptFilename,
   decryptFilename,
+  metadataAAD,
+  boundFileId,
+  encryptFileKeyBound,
+  decryptFileKeyBound,
   detectEncryptionVersion,
   hashDerivedKey,
   bytesToBase64,

@@ -49,6 +49,8 @@ import {
   decryptFilename as decryptFilenameV2,
   encryptChunkV2,
   decryptChunkV2,
+  encryptFileKeyBound,
+  decryptFileKeyBound,
 } from '../utils/zkCryptoV2';
 
 // Import worker pool for background encryption
@@ -587,15 +589,18 @@ export async function reEncryptMasterKeyWithNewPassword(
  */
 export async function prepareFileForEncryption(
   file: File,
-  _progressCallback: ((progress: number) => void) | null = null
+  _progressCallback: ((progress: number) => void) | null = null,
+  fileId?: string
 ): Promise<FilePreparationData> {
   const masterKey = zkSession.getMasterKey();
 
   // Generate unique file encryption key
   const fileKey = generateFileKey();
 
-  // Encrypt file key with master key
-  const { encryptedFileKey, iv: fileKeyIV } = encryptFileKey(fileKey, masterKey);
+  // Encrypt file key with master key (AAD-bound to the file id when given)
+  const { encryptedFileKey, iv: fileKeyIV } = fileId
+    ? encryptFileKeyBound(fileKey, masterKey, fileId)
+    : encryptFileKey(fileKey, masterKey);
 
   // Generate upload ID
   const uploadId = generateUploadId();
@@ -885,12 +890,16 @@ export function decryptFileChunk(
  */
 export function prepareFileForDecryption(
   encryptedFileKeyB64: string,
-  fileKeyIVB64: string
+  fileKeyIVB64: string,
+  boundFileId?: string
 ): Uint8Array {
   const masterKey = zkSession.getMasterKey();
 
-  // Decrypt file key with master key
-  const fileKey = decryptFileKey(encryptedFileKeyB64, masterKey, fileKeyIVB64);
+  // Decrypt file key with master key. Bound files must verify their id: a key
+  // that belongs to another file fails here instead of being used silently.
+  const fileKey = boundFileId
+    ? decryptFileKeyBound(encryptedFileKeyB64, masterKey, fileKeyIVB64, boundFileId)
+    : decryptFileKey(encryptedFileKeyB64, masterKey, fileKeyIVB64);
 
   return fileKey;
 }
@@ -1025,9 +1034,9 @@ export function prepareEncryptedMetadata(file: File, path: string = '/'): Encryp
  * @param filename - Plaintext filename
  * @returns { encryptedFilename: string, filenameIV: string } - Base64 encoded
  */
-export function encryptFilename(filename: string): EncryptedFilenameResult {
+export function encryptFilename(filename: string, boundFileId?: string): EncryptedFilenameResult {
   const masterKey = zkSession.getMasterKey();
-  return encryptFilenameV2(filename, masterKey);
+  return encryptFilenameV2(filename, masterKey, boundFileId);
 }
 
 /**
@@ -1036,9 +1045,13 @@ export function encryptFilename(filename: string): EncryptedFilenameResult {
  * @param filenameIVB64 - Base64 encoded IV
  * @returns Decrypted filename
  */
-export function decryptFilename(encryptedFilenameB64: string, filenameIVB64: string): string {
+export function decryptFilename(
+  encryptedFilenameB64: string,
+  filenameIVB64: string,
+  boundFileId?: string
+): string {
   const masterKey = zkSession.getMasterKey();
-  return decryptFilenameV2(encryptedFilenameB64, filenameIVB64, masterKey);
+  return decryptFilenameV2(encryptedFilenameB64, filenameIVB64, masterKey, boundFileId);
 }
 
 /**
@@ -1052,7 +1065,8 @@ export function decryptFilename(encryptedFilenameB64: string, filenameIVB64: str
 export function decryptFilenameSafe(
   encryptedFilenameB64: string,
   filenameIVB64: string,
-  fallback: string = 'Encrypted File'
+  fallback: string = 'Encrypted File',
+  boundFileId?: string
 ): string {
   try {
     if (!zkSession.isSessionUnlocked()) {
@@ -1061,7 +1075,7 @@ export function decryptFilenameSafe(
     if (!encryptedFilenameB64 || !filenameIVB64) {
       return fallback;
     }
-    return decryptFilename(encryptedFilenameB64, filenameIVB64);
+    return decryptFilename(encryptedFilenameB64, filenameIVB64, boundFileId);
   } catch (error) {
     console.warn('Failed to decrypt filename:', (error as Error).message);
     return fallback;

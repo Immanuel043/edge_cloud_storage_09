@@ -38,6 +38,8 @@ export interface FileItem {
   is_favorite?: boolean;
   is_encrypted?: boolean;
   encrypted_file_key?: string;
+  /** 1 = encrypted name/file key are AAD-bound to `id` (ZK files) */
+  metadata_binding?: number | undefined;
   encryption_mode?: 'client_zk' | string;
   storage_tier?: 'cache' | 'warm' | 'cold';
   version?: number;

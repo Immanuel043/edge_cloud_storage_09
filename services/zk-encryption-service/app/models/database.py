@@ -149,6 +149,9 @@ class ZKObject(Base):
     # Encryption details
     encryption_algorithm = Column(String(50), default="AES-256-GCM", nullable=False)
     encryption_version = Column(Integer, default=2, nullable=False)  # 2=V2 (HKDF+AAD)
+    # 1 = encrypted_file_name / encrypted_file_key are AES-GCM AAD-bound to `id`
+    # (client-chosen file id), so the server cannot swap them between files.
+    metadata_binding = Column(Integer, default=0, server_default="0", nullable=False)
     
     # Storage location (path to encrypted chunks)
     storage_path = Column(String(500), nullable=True)

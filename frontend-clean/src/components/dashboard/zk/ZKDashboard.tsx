@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { ZK_SERVICE_URL } from '../../../config/constants';
 import zkEncryptionService from '../../../services/zkEncryptionService';
+import { bindingId } from '../../../utils/zkCryptoV2';
 import { UploadError, UPLOAD_ERROR_TYPES, restoreFromTrash as zkRestoreFromTrash } from '../../../services/zkAuthService';
 // Eager imports — always visible on default cloud-drive view
 import ZKStorageStats from '../ZKStorageStats';
@@ -576,7 +577,12 @@ const ZKDashboard: React.FC<ZKDashboardProps> = ({
   const handleRenameFile = async (fileId: string, newName: string): Promise<void> => {
     try {
       // ZK: encrypt new filename client-side (server never sees plaintext)
-      const { encryptedFilename, filenameIV } = zkEncryptionService.encryptFilename(newName);
+      // Bound files keep their name bound to the same id.
+      const target = files.find((f) => f.id === fileId);
+      const { encryptedFilename, filenameIV } = zkEncryptionService.encryptFilename(
+        newName,
+        bindingId(fileId, target?.metadata_binding)
+      );
       const response = await fetch(`${ZK_SERVICE_URL}/api/v1/zk/files/${fileId}/rename`, {
         method: 'PATCH',
         headers: {

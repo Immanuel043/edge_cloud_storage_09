@@ -51,6 +51,8 @@ const SecureVideoPlayer: React.FC<SecureVideoPlayerProps> = ({
     };
     const cs = (metadata as FileItem & { chunk_size?: number }).chunk_size;
     if (cs !== undefined) result.chunk_size = cs;
+    const binding = (metadata as FileItem).metadata_binding;
+    if (binding !== undefined) result.metadata_binding = binding;
     return result;
   })();
 

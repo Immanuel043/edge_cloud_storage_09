@@ -85,6 +85,9 @@ export interface RecoveryData {
 
 export interface UploadInitData {
   uploadId?: string; // V2: Pre-generated uploadId for AAD
+  /** Client-chosen file id the name/file key are AAD-bound to (metadataBinding = 1) */
+  fileId?: string;
+  metadataBinding?: number;
   encryptedFileName: string;
   fileNameIV: string;
   fileSize: number;
@@ -124,6 +127,8 @@ export interface FileMetadata {
   file_key_iv: string;
   encryption_algorithm: string;
   encryption_version: number;
+  /** 1 = encrypted name/file key are AAD-bound to file_id */
+  metadata_binding?: number;
   created_at: string;
   chunk_size: number;
 }
@@ -494,6 +499,8 @@ export async function initializeUpload(uploadData: UploadInitData): Promise<Uplo
   const payload = {
     // V2: Pre-generated uploadId for AAD (optional)
     ...(uploadData.uploadId && { upload_id: uploadData.uploadId }),
+    ...(uploadData.fileId && { file_id: uploadData.fileId }),
+    metadata_binding: uploadData.metadataBinding ?? 0,
 
     // Encrypted filename (client-side encrypted)
     encrypted_file_name: uploadData.encryptedFileName,
