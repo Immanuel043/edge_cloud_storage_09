@@ -224,27 +224,17 @@ def _quick_probe_moov(
 _ZSTD_MAGIC = bytes([0x28, 0xB5, 0x2F, 0xFD])
 
 
-def _decrypt_cas_block(encrypted_data: bytes, block_hash: str, user_id: str) -> bytes:
-    """Synchronous helper: PBKDF2 key derivation + AES-GCM decryption + optional zstd decompression.
+def _decrypt_cas_block(
+    encrypted_data: bytes, block_hash: str, user_id: str, key_version: int = 1
+) -> bytes:
+    """Synchronous helper: convergent key derivation + AES-GCM decryption + optional zstd.
 
     Runs in HEAVY_TASK_EXECUTOR to avoid blocking the event loop.
     """
-    import hashlib
+    from . import convergent_crypto
 
-    from cryptography.hazmat.backends import default_backend
-    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-
-    nonce = encrypted_data[:12]
-    tag = encrypted_data[12:28]
-    ciphertext = encrypted_data[28:]
-
-    content_hash_bytes = bytes.fromhex(block_hash)
-    salt = hashlib.sha256(f"dedup_user_{user_id}_salt".encode()).digest()
-    block_key = hashlib.pbkdf2_hmac("sha256", content_hash_bytes, salt, 100000, dklen=32)
-
-    cipher = Cipher(algorithms.AES(block_key), modes.GCM(nonce, tag), backend=default_backend())
-    decryptor = cipher.decryptor()
-    decrypted_block = decryptor.update(ciphertext) + decryptor.finalize()
+    block_key = convergent_crypto.block_key(user_id, block_hash, key_version)
+    decrypted_block = convergent_crypto.decrypt_block(encrypted_data, block_key)
 
     if len(decrypted_block) >= 4 and decrypted_block[:4] == _ZSTD_MAGIC:
         try:
@@ -263,6 +253,7 @@ async def _read_and_decrypt_cas_block(
     block_hash: str,
     user_id: str,
     is_convergent: bool,
+    key_version: int = 1,
 ) -> bytes:
     """Read and decrypt a single CAS block from disk.
 
@@ -280,8 +271,11 @@ async def _read_and_decrypt_cas_block(
         raise FileNotFoundError(f"Block file missing at {block_path}")
 
     if is_convergent:
+        from . import convergent_crypto
+
         was_compressed = stored_block.get("was_compressed", False)
-        # Try Rust data plane for fast PBKDF2 decryption
+        v2_key = convergent_crypto.block_key_v2(user_id, block_hash) if key_version >= 2 else None
+        # Try Rust data plane for fast decryption
         try:
             from ..services.rust_dataplane_client import get_rust_client
 
@@ -291,10 +285,13 @@ async def _read_and_decrypt_cas_block(
                 block_hash,
                 user_id,
                 was_compressed=was_compressed,
+                key=v2_key,
             )
         except Exception:
-            # Fallback: Python PBKDF2 (runs in heavy thread pool)
-            return await run_in_heavy_pool(_decrypt_cas_block, encrypted_data, block_hash, user_id)
+            # Fallback: Python decrypt (runs in heavy thread pool)
+            return await run_in_heavy_pool(
+                _decrypt_cas_block, encrypted_data, block_hash, user_id, key_version
+            )
     else:
         raise ValueError("Non-convergent CAS blocks require encryption_service")
 
@@ -319,6 +316,7 @@ async def _fetch_from_cas(
     blocks = chunk_info["blocks"]
     stored_blocks = chunk_info["stored_blocks"]
     is_convergent = chunk_info.get("convergent_encryption", False)
+    key_version = int(chunk_info.get("convergent_key_version", 1) or 1)
     user_id = str(file_obj.user_id)
 
     block_map = {b["hash"]: b for b in stored_blocks}
@@ -343,7 +341,7 @@ async def _fetch_from_cas(
                 raise ValueError(f"Block {block_hash[:8]} not found in stored_blocks")
 
             decrypted_block = await _read_and_decrypt_cas_block(
-                stored_block, block_hash, user_id, is_convergent
+                stored_block, block_hash, user_id, is_convergent, key_version
             )
 
             slice_start = max(0, start_byte - current_pos)
@@ -427,6 +425,7 @@ async def _fetch_cas_probe(
     blocks = chunk_info["blocks"]
     stored_blocks = chunk_info["stored_blocks"]
     is_convergent = chunk_info.get("convergent_encryption", False)
+    key_version = int(chunk_info.get("convergent_key_version", 1) or 1)
     user_id = str(file_obj.user_id)
     block_map = {b["hash"]: b for b in stored_blocks}
 
@@ -450,7 +449,9 @@ async def _fetch_cas_probe(
             )
             continue
 
-        decrypted = await _read_and_decrypt_cas_block(stored, block["hash"], user_id, is_convergent)
+        decrypted = await _read_and_decrypt_cas_block(
+            stored, block["hash"], user_id, is_convergent, key_version
+        )
 
         # Strict size validation — offset map depends on declared sizes
         if len(decrypted) != block["size"]:

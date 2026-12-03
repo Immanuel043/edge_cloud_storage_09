@@ -5,11 +5,11 @@
 //! CAS write.  No SCM_RIGHTS / key FD needed (key is content-derived).
 
 use crate::compression::ZstdCompressor;
-use crate::crypto::convergent;
+use crate::crypto::convergent::{self, ConvergentKey};
 use crate::server::response::ErrorResponse;
 use crate::storage::atomic_writer::{AtomicWriter, WriteOptions};
 use ring::digest::{digest, SHA256};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::path::Path;
 use tracing::{debug, error, info, instrument, warn};
 
@@ -29,6 +29,29 @@ pub struct DedupChunkRequest {
     pub user_id: String,
     pub cas_path: String,
     pub should_compress: bool,
+    /// v2: key derived by the storage service from its server secret. When
+    /// absent the legacy (v1, PBKDF2-from-content-hash) key is used.
+    pub convergent_key: Option<ConvergentKey>,
+}
+
+/// Parse the optional `x-convergent-key` header value (64 hex chars).
+fn parse_key(value: Option<&str>) -> Result<Option<ConvergentKey>, ErrorResponse> {
+    match value {
+        None => Ok(None),
+        Some(v) => ConvergentKey::from_hex(v)
+            .map(Some)
+            .ok_or_else(|| ErrorResponse::bad_request("Invalid x-convergent-key".into())),
+    }
+}
+
+fn de_opt_key<'de, D: Deserializer<'de>>(d: D) -> Result<Option<ConvergentKey>, D::Error> {
+    let v: Option<String> = Option::deserialize(d)?;
+    match v {
+        None => Ok(None),
+        Some(s) => ConvergentKey::from_hex(&s)
+            .map(Some)
+            .ok_or_else(|| serde::de::Error::custom("invalid convergent_key")),
+    }
 }
 
 impl DedupChunkRequest {
@@ -42,12 +65,15 @@ impl DedupChunkRequest {
             .and_then(|v| v.to_str().ok())
             .map(|v| v == "true" || v == "1")
             .unwrap_or(false);
+        let convergent_key =
+            parse_key(headers.get("x-convergent-key").and_then(|v| v.to_str().ok()))?;
 
         Ok(Self {
             block_hash,
             user_id,
             cas_path,
             should_compress,
+            convergent_key,
         })
     }
 
@@ -69,12 +95,19 @@ impl DedupChunkRequest {
             .find(|(k, _)| k.eq_ignore_ascii_case("x-should-compress"))
             .map(|(_, v)| v == "true" || v == "1")
             .unwrap_or(false);
+        let convergent_key = parse_key(
+            headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("x-convergent-key"))
+                .map(|(_, v)| v.as_str()),
+        )?;
 
         Ok(Self {
             block_hash,
             user_id,
             cas_path,
             should_compress,
+            convergent_key,
         })
     }
 }
@@ -128,9 +161,17 @@ pub fn process_dedup_chunk(
         (block_data.to_vec(), false, None)
     };
 
-    // 3. Convergent encryption
-    let encrypted = convergent::convergent_encrypt(&data_to_encrypt, &req.block_hash, &req.user_id)
-        .map_err(|e| ErrorResponse::internal_error(format!("Convergent encrypt: {}", e)))?;
+    // 3. Convergent encryption (v2 keyed when the storage service supplied a key)
+    let encrypted = match &req.convergent_key {
+        Some(key) => convergent::convergent_encrypt_with_key(
+            &data_to_encrypt,
+            key,
+            &req.block_hash,
+            was_compressed,
+        ),
+        None => convergent::convergent_encrypt(&data_to_encrypt, &req.block_hash, &req.user_id),
+    }
+    .map_err(|e| ErrorResponse::internal_error(format!("Convergent encrypt: {}", e)))?;
 
     let encrypted_size = encrypted.len();
 
@@ -173,6 +214,8 @@ pub struct DedupDecryptRequest {
     pub block_hash: String,
     pub user_id: String,
     pub was_compressed: bool,
+    /// v2 key (see `DedupChunkRequest::convergent_key`).
+    pub convergent_key: Option<ConvergentKey>,
 }
 
 impl DedupDecryptRequest {
@@ -185,8 +228,10 @@ impl DedupDecryptRequest {
             .and_then(|v| v.to_str().ok())
             .map(|v| v == "true" || v == "1")
             .unwrap_or(false);
+        let convergent_key =
+            parse_key(headers.get("x-convergent-key").and_then(|v| v.to_str().ok()))?;
 
-        Ok(Self { block_hash, user_id, was_compressed })
+        Ok(Self { block_hash, user_id, was_compressed, convergent_key })
     }
 
     /// Parse from raw header lines (SCM server).
@@ -206,8 +251,14 @@ impl DedupDecryptRequest {
             .find(|(k, _)| k.eq_ignore_ascii_case("x-was-compressed"))
             .map(|(_, v)| v == "true" || v == "1")
             .unwrap_or(false);
+        let convergent_key = parse_key(
+            headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("x-convergent-key"))
+                .map(|(_, v)| v.as_str()),
+        )?;
 
-        Ok(Self { block_hash, user_id, was_compressed })
+        Ok(Self { block_hash, user_id, was_compressed, convergent_key })
     }
 }
 
@@ -218,8 +269,11 @@ pub fn process_dedup_decrypt(
     encrypted_data: &[u8],
 ) -> Result<Vec<u8>, ErrorResponse> {
     // 1. Convergent decryption (PBKDF2 key derivation + AES-256-GCM)
-    let mut plaintext = convergent::convergent_decrypt(encrypted_data, &req.block_hash, &req.user_id)
-        .map_err(|e| ErrorResponse::internal_error(format!("Convergent decrypt: {}", e)))?;
+    let mut plaintext = match &req.convergent_key {
+        Some(key) => convergent::convergent_decrypt_with_key(encrypted_data, key),
+        None => convergent::convergent_decrypt(encrypted_data, &req.block_hash, &req.user_id),
+    }
+    .map_err(|e| ErrorResponse::internal_error(format!("Convergent decrypt: {}", e)))?;
 
     // 2. Zstd decompression — auto-detect via magic bytes as safety net.
     //    The was_compressed flag in stored_blocks metadata can be wrong for
@@ -277,6 +331,9 @@ pub struct BatchBlockDescriptor {
     pub cas_path: String,
     pub offset: usize,
     pub length: usize,
+    /// v2 per-block key (hex). Absent => legacy v1 key schedule.
+    #[serde(default, deserialize_with = "de_opt_key")]
+    pub convergent_key: Option<ConvergentKey>,
 }
 
 /// JSON body for `POST /dedup-chunk-batch`.
@@ -348,6 +405,7 @@ pub fn process_dedup_chunk_batch(
             user_id: batch.user_id.clone(),
             cas_path: block.cas_path.clone(),
             should_compress: batch.should_compress,
+            convergent_key: block.convergent_key.clone(),
         };
 
         match process_dedup_chunk(&req, block_data, compression_level) {
@@ -383,5 +441,69 @@ pub fn process_dedup_chunk_batch(
         succeeded,
         failed: total - succeeded,
         results,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn req_for(data: &[u8], cas_path: &str, key: Option<ConvergentKey>) -> DedupChunkRequest {
+        DedupChunkRequest {
+            block_hash: fast_hex_encode(digest(&SHA256, data).as_ref()),
+            user_id: "user-1".into(),
+            cas_path: cas_path.into(),
+            should_compress: true,
+            convergent_key: key,
+        }
+    }
+
+    #[test]
+    fn v2_keyed_chunk_roundtrip_with_compression() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("blk");
+        let data = vec![7u8; 256 * 1024]; // compressible
+        let key = ConvergentKey::from_hex(&"5a".repeat(32)).unwrap();
+
+        let req = req_for(&data, path.to_str().unwrap(), Some(key.clone()));
+        let resp = process_dedup_chunk(&req, &data, 3).unwrap();
+        assert!(resp.was_compressed);
+
+        let stored = std::fs::read(&path).unwrap();
+        let dec = DedupDecryptRequest {
+            block_hash: "ff".repeat(32), // address — not used for v2 key derivation
+            user_id: "user-1".into(),
+            was_compressed: true,
+            convergent_key: Some(key),
+        };
+        assert_eq!(process_dedup_decrypt(&dec, &stored).unwrap(), data);
+
+        // Without the server-derived key (legacy v1 schedule) the block is unreadable.
+        let legacy = DedupDecryptRequest { convergent_key: None, ..dec };
+        assert!(process_dedup_decrypt(&legacy, &stored).is_err());
+    }
+
+    #[test]
+    fn invalid_key_header_rejected() {
+        let mut headers = hyper::HeaderMap::new();
+        headers.insert("x-block-hash", "00".repeat(32).parse().unwrap());
+        headers.insert("x-user-id", "u".parse().unwrap());
+        headers.insert("x-cas-path", "/tmp/x".parse().unwrap());
+        headers.insert("x-convergent-key", "nothex".parse().unwrap());
+        assert!(DedupChunkRequest::from_headers(&headers).is_err());
+    }
+
+    #[test]
+    fn batch_descriptor_parses_optional_key() {
+        let json = format!(
+            r#"{{"user_id":"u","should_compress":false,"blocks":[
+                {{"block_hash":"a","cas_path":"p","offset":0,"length":1,"convergent_key":"{}"}},
+                {{"block_hash":"b","cas_path":"q","offset":1,"length":1}}]}}"#,
+            "01".repeat(32)
+        );
+        let batch: BatchDedupRequest = serde_json::from_str(&json).unwrap();
+        assert!(batch.blocks[0].convergent_key.is_some());
+        assert!(batch.blocks[1].convergent_key.is_none());
+        assert!(!format!("{:?}", batch).contains(&"01".repeat(32)));
     }
 }

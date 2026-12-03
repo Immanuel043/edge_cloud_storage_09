@@ -62,9 +62,7 @@ async def _iter_cas_blocks(file_obj):
     Only convergent_encryption=True is supported here — that's the path the
     deduplication pipeline uses, and it's what produced the rows we're rescanning.
     """
-    import hashlib
-    from cryptography.hazmat.backends import default_backend
-    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    from app.services import convergent_crypto
 
     chunk_info = file_obj.chunk_info or {}
     blocks = chunk_info.get("blocks") or []
@@ -77,7 +75,7 @@ async def _iter_cas_blocks(file_obj):
         )
 
     user_id = str(file_obj.user_id)
-    salt = hashlib.sha256(f"dedup_user_{user_id}_salt".encode()).digest()
+    key_version = convergent_crypto.key_version(chunk_info)
     block_map = {b["hash"]: b for b in stored_blocks}
 
     for block in blocks:
@@ -93,21 +91,9 @@ async def _iter_cas_blocks(file_obj):
         async with aiofiles.open(block_path, "rb") as f:
             encrypted = await f.read()
 
-        # Per-block convergent key: PBKDF2(content_hash, dedup_user_<id>_salt, 100k)
-        content_hash_bytes = bytes.fromhex(block_hash)
-        block_key = hashlib.pbkdf2_hmac(
-            "sha256", content_hash_bytes, salt, 100000, dklen=32
-        )
-        nonce = encrypted[:12]
-        tag = encrypted[12:28]
-        ciphertext = encrypted[28:]
-        cipher = Cipher(
-            algorithms.AES(block_key),
-            modes.GCM(nonce, tag),
-            backend=default_backend(),
-        )
-        decryptor_obj = cipher.decryptor()
-        plaintext = decryptor_obj.update(ciphertext) + decryptor_obj.finalize()
+        # Per-block convergent key (v1 legacy PBKDF2, v2 server-secret HMAC)
+        block_key = convergent_crypto.block_key(user_id, block_hash, key_version)
+        plaintext = convergent_crypto.decrypt_block(encrypted, block_key)
 
         was_compressed = stored.get("was_compressed", False)
         if was_compressed:

@@ -194,6 +194,113 @@ pub fn convergent_decrypt(
     Ok(in_out)
 }
 
+// ---------------------------------------------------------------------------
+// Version 2: caller-supplied key (derived by the storage service from a
+// server secret — see `app/services/convergent_crypto.py`). The v1 key above
+// is computable from data stored in the database; v2 keys are not.
+// ---------------------------------------------------------------------------
+
+/// A 32-byte convergent block key whose `Debug` output never reveals the key.
+#[derive(Clone, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
+pub struct ConvergentKey([u8; KEY_LEN]);
+
+impl ConvergentKey {
+    /// Parse a 64-char hex key (as sent in `x-convergent-key`).
+    pub fn from_hex(hex: &str) -> Option<Self> {
+        hex_to_bytes32(hex.trim()).map(ConvergentKey)
+    }
+
+    pub fn as_bytes(&self) -> &[u8; KEY_LEN] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for ConvergentKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ConvergentKey([redacted])")
+    }
+}
+
+const NONCE_LABEL_V2: &[u8] = b"ecs-dedup-nonce-v2\0";
+
+/// v2 nonce: HMAC-SHA256(key, label || sha256(plaintext) || compressed)[:12].
+/// Including the compression flag guarantees the (key, nonce) pair is never
+/// reused for two different byte strings (raw vs zstd-compressed block).
+fn derive_nonce_v2(key: &[u8; KEY_LEN], content_hash: &[u8; 32], compressed: bool) -> [u8; NONCE_LEN] {
+    let signing_key = hmac::Key::new(hmac::HMAC_SHA256, key);
+    let mut ctx = hmac::Context::with_key(&signing_key);
+    ctx.update(NONCE_LABEL_V2);
+    ctx.update(content_hash);
+    ctx.update(if compressed { &[1u8] } else { &[0u8] });
+    let tag = ctx.sign();
+    let mut iv = [0u8; NONCE_LEN];
+    iv.copy_from_slice(&tag.as_ref()[..NONCE_LEN]);
+    iv
+}
+
+fn seal(key: &[u8; KEY_LEN], iv: [u8; NONCE_LEN], data: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    let sealing_key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key)?);
+    let mut in_out = Vec::with_capacity(data.len() + TAG_LEN);
+    in_out.extend_from_slice(data);
+    sealing_key
+        .seal_in_place_append_tag(Nonce::assume_unique_for_key(iv), Aad::empty(), &mut in_out)
+        .map_err(|_| CryptoError::EncryptionFailed)?;
+
+    let ct_len = in_out.len() - TAG_LEN;
+    let mut output = Vec::with_capacity(NONCE_LEN + TAG_LEN + ct_len);
+    output.extend_from_slice(&iv);
+    output.extend_from_slice(&in_out[ct_len..]);
+    output.extend_from_slice(&in_out[..ct_len]);
+    Ok(output)
+}
+
+/// v2 convergent encryption with a caller-supplied key.
+///
+/// `content_hash_hex` is the SHA-256 of the original (uncompressed) plaintext;
+/// `compressed` says whether `block_data` is the zstd-compressed form.
+/// Output format is unchanged: `nonce(12) || tag(16) || ciphertext`.
+#[instrument(skip(block_data, key), fields(data_len = block_data.len()))]
+pub fn convergent_encrypt_with_key(
+    block_data: &[u8],
+    key: &ConvergentKey,
+    content_hash_hex: &str,
+    compressed: bool,
+) -> Result<Vec<u8>, CryptoError> {
+    let content_hash = hex_to_bytes32(content_hash_hex)
+        .ok_or_else(|| CryptoError::RingError("Invalid block_hash_hex".into()))?;
+    let iv = derive_nonce_v2(key.as_bytes(), &content_hash, compressed);
+    debug!("Convergent encrypt v2: keyed AES-256-GCM");
+    seal(key.as_bytes(), iv, block_data)
+}
+
+/// v2 convergent decryption with a caller-supplied key.
+#[instrument(skip(encrypted_data, key), fields(data_len = encrypted_data.len()))]
+pub fn convergent_decrypt_with_key(
+    encrypted_data: &[u8],
+    key: &ConvergentKey,
+) -> Result<Vec<u8>, CryptoError> {
+    if encrypted_data.len() < NONCE_LEN + TAG_LEN {
+        return Err(CryptoError::InvalidCiphertext);
+    }
+    let nonce_bytes: [u8; NONCE_LEN] = encrypted_data[..NONCE_LEN]
+        .try_into()
+        .map_err(|_| CryptoError::InvalidCiphertext)?;
+    let tag_bytes = &encrypted_data[NONCE_LEN..NONCE_LEN + TAG_LEN];
+    let ciphertext = &encrypted_data[NONCE_LEN + TAG_LEN..];
+
+    let opening_key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key.as_bytes())?);
+    let mut in_out = Vec::with_capacity(ciphertext.len() + TAG_LEN);
+    in_out.extend_from_slice(ciphertext);
+    in_out.extend_from_slice(tag_bytes);
+
+    let plaintext_len = opening_key
+        .open_in_place(Nonce::assume_unique_for_key(nonce_bytes), Aad::empty(), &mut in_out)
+        .map_err(|_| CryptoError::DecryptionFailed)?
+        .len();
+    in_out.truncate(plaintext_len);
+    Ok(in_out)
+}
+
 /// Parse a 64-char hex string into a 32-byte array (fast lookup-table decoding).
 fn hex_to_bytes32(hex: &str) -> Option<[u8; 32]> {
     if hex.len() != 64 {
@@ -296,6 +403,53 @@ mod tests {
     fn test_decrypt_invalid_ciphertext() {
         let result = convergent_decrypt(b"too short", "a".repeat(64).as_str(), "u");
         assert!(result.is_err(), "too-short input must fail");
+    }
+
+    const V2_PYTHON_VECTOR: &str =
+        "efba1e7c5e3aeb8bd3d1284dcdd270380b570368e775f8c2ce867072f69ed9de3029c37f4c";
+
+    fn hex_of(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{:02x}", b)).collect()
+    }
+
+    #[test]
+    fn test_v2_roundtrip_and_wrong_key() {
+        let data = b"v2 keyed convergent block";
+        let hash_hex = hex_of(digest(&SHA256, data).as_ref());
+        let key = ConvergentKey::from_hex(&"11".repeat(32)).unwrap();
+        let other = ConvergentKey::from_hex(&"22".repeat(32)).unwrap();
+
+        let enc = convergent_encrypt_with_key(data, &key, &hash_hex, false).unwrap();
+        assert_eq!(enc, convergent_encrypt_with_key(data, &key, &hash_hex, false).unwrap());
+        assert_eq!(enc.len(), NONCE_LEN + TAG_LEN + data.len());
+        assert_eq!(convergent_decrypt_with_key(&enc, &key).unwrap(), data);
+        assert!(convergent_decrypt_with_key(&enc, &other).is_err());
+    }
+
+    #[test]
+    fn test_v2_nonce_differs_when_compressed() {
+        let hash_hex = "ab".repeat(32);
+        let key = ConvergentKey::from_hex(&"33".repeat(32)).unwrap();
+        let raw = convergent_encrypt_with_key(b"x", &key, &hash_hex, false).unwrap();
+        let zst = convergent_encrypt_with_key(b"x", &key, &hash_hex, true).unwrap();
+        assert_ne!(raw[..NONCE_LEN], zst[..NONCE_LEN]);
+    }
+
+    /// Cross-language vector: must match `convergent_crypto.encrypt_block_v2`
+    /// in the storage service (key = 0x11*32, data = "v2 vector").
+    #[test]
+    fn test_v2_matches_python_vector() {
+        let data = b"v2 vector";
+        let hash_hex = hex_of(digest(&SHA256, data).as_ref());
+        let key = ConvergentKey::from_hex(&"11".repeat(32)).unwrap();
+        let enc = convergent_encrypt_with_key(data, &key, &hash_hex, false).unwrap();
+        assert_eq!(hex_of(&enc), V2_PYTHON_VECTOR);
+    }
+
+    #[test]
+    fn test_key_debug_is_redacted() {
+        let key = ConvergentKey::from_hex(&"44".repeat(32)).unwrap();
+        assert!(!format!("{:?}", key).contains("44"));
     }
 
     #[test]

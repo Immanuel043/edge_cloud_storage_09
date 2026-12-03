@@ -36,6 +36,9 @@ class Settings:
     ENCRYPTION_MASTER_KEY: Optional[str] = os.getenv(
         "ENCRYPTION_MASTER_KEY"
     )  # Base64-encoded 32-byte key
+    # Optional dedicated secret for convergent (dedup) block keys/addresses.
+    # Base64, >= 32 bytes. When unset it is derived from the storage master key.
+    DEDUP_CONVERGENT_SECRET: Optional[str] = os.getenv("DEDUP_CONVERGENT_SECRET")
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = int(
         os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", 120)

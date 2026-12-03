@@ -125,14 +125,16 @@ def _build_batch_manifest(blocks: list, user_id: str, should_compress: bool):
     data_size = 0
     for blk in blocks:
         length = len(blk["block_data"])
-        manifest_blocks.append(
-            {
-                "block_hash": blk["block_hash"],
-                "cas_path": blk["cas_path"],
-                "offset": data_size,
-                "length": length,
-            }
-        )
+        entry = {
+            "block_hash": blk["block_hash"],
+            "cas_path": blk["cas_path"],
+            "offset": data_size,
+            "length": length,
+        }
+        if blk.get("convergent_key"):
+            # v2: per-block key derived from the server secret (never logged)
+            entry["convergent_key"] = blk["convergent_key"].hex()
+        manifest_blocks.append(entry)
         data_size += length
     manifest_line = (
         json.dumps(
@@ -528,13 +530,20 @@ class RustDataPlaneClient:
         block_hash: str,
         user_id: str,
         was_compressed: bool = False,
+        key: Optional[bytes] = None,
     ) -> bytes:
-        """Decrypt a CAS block via Rust data plane (PBKDF2 + AES-GCM)."""
+        """Decrypt a CAS block via Rust data plane.
+
+        ``key`` is the v2 block key (``convergent_crypto.block_key``); when omitted
+        Rust uses the legacy v1 PBKDF2 key schedule.
+        """
         headers = {
             "x-block-hash": block_hash,
             "x-user-id": user_id,
             "x-was-compressed": "true" if was_compressed else "false",
         }
+        if key is not None:
+            headers["x-convergent-key"] = key.hex()
 
         try:
             response = await self.client.post(
@@ -764,6 +773,7 @@ class RustDataPlaneClient:
         user_id: str,
         cas_path: str,
         should_compress: bool = True,
+        key: Optional[bytes] = None,
     ) -> Dict[str, Any]:
         """
         Process a dedup block via Rust convergent encryption.
@@ -789,6 +799,10 @@ class RustDataPlaneClient:
             "x-cas-path": cas_path,
             "x-should-compress": "true" if should_compress else "false",
         }
+        if key is not None:
+            # v2 key from the server secret; block_hash stays the plaintext hash
+            # so Rust can verify the block and derive the nonce.
+            headers["x-convergent-key"] = key.hex()
 
         try:
             response = await self.client.post(

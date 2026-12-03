@@ -534,6 +534,9 @@ async def stream_chunked_range(
         blocks = chunk_info["blocks"]
         stored_blocks = chunk_info["stored_blocks"]
         is_convergent = chunk_info.get("convergent_encryption", False)
+        from ..services import convergent_crypto
+
+        conv_version = convergent_crypto.key_version(chunk_info)
 
         # Create a map of block hashes to stored paths
         block_map = {b["hash"]: b for b in stored_blocks}
@@ -571,8 +574,15 @@ async def stream_chunked_range(
             was_compressed = stored_block.get("was_compressed", False)
             if is_convergent:
                 user_id = str(file_obj.user_id)
+                # v2 keys need the server secret (cheap HMAC); v1 keys are derived
+                # lazily below because PBKDF2 is expensive in Python.
+                v2_key = (
+                    convergent_crypto.block_key_v2(user_id, block_hash)
+                    if conv_version >= 2
+                    else None
+                )
 
-                # Try Rust data plane for fast PBKDF2 decryption
+                # Try Rust data plane for fast decryption
                 try:
                     from ..services.rust_dataplane_client import get_rust_client
 
@@ -582,6 +592,7 @@ async def stream_chunked_range(
                         block_hash,
                         user_id,
                         was_compressed=was_compressed,
+                        key=v2_key,
                     )
                 except Exception as e:
                     # Fallback: Python PBKDF2 + AES-GCM
@@ -590,26 +601,12 @@ async def stream_chunked_range(
                         block_hash[:12],
                         e,
                     )
-                    import hashlib
-
-                    from cryptography.hazmat.backends import default_backend
-                    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-
-                    nonce = encrypted_data[:12]
-                    tag = encrypted_data[12:28]
-                    ciphertext = encrypted_data[28:]
-
-                    content_hash_bytes = bytes.fromhex(block_hash)
-                    salt = hashlib.sha256(f"dedup_user_{user_id}_salt".encode()).digest()
-                    block_key = hashlib.pbkdf2_hmac(
-                        "sha256", content_hash_bytes, salt, 100000, dklen=32
+                    block_key = v2_key or await asyncio.to_thread(
+                        convergent_crypto.block_key_v1, user_id, block_hash
                     )
-
-                    cipher = Cipher(
-                        algorithms.AES(block_key), modes.GCM(nonce, tag), backend=default_backend()
+                    decrypted_block = await asyncio.to_thread(
+                        convergent_crypto.decrypt_block, encrypted_data, block_key
                     )
-                    decryptor = cipher.decryptor()
-                    decrypted_block = decryptor.update(ciphertext) + decryptor.finalize()
 
                     # Python fallback only decrypts — decompress if block was stored compressed
                     if was_compressed:

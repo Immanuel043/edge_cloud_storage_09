@@ -653,6 +653,7 @@ services:
       STORAGE_ROOT: /app/storage
       SECRET_KEY: ${SECRET_KEY}
       ENCRYPTION_MASTER_KEY: ${ENCRYPTION_MASTER_KEY}
+      DEDUP_CONVERGENT_SECRET: ${DEDUP_CONVERGENT_SECRET:-}
       # Database initialization mode
       USE_FRESH_DB_INIT: ${USE_FRESH_DB_INIT:-false}
       FORCE_RECREATE: ${FORCE_RECREATE:-false}
@@ -803,6 +804,7 @@ services:
       ELASTICSEARCH_URL: http://elasticsearch:9200
       SECRET_KEY: ${SECRET_KEY}
       ENCRYPTION_MASTER_KEY: ${ENCRYPTION_MASTER_KEY}
+      DEDUP_CONVERGENT_SECRET: ${DEDUP_CONVERGENT_SECRET:-}
       STORAGE_ROOT: /app/storage
     depends_on:
       postgres:
@@ -1147,6 +1149,7 @@ services:
       STORAGE_ROOT: /app/storage
       SECRET_KEY: ${SECRET_KEY}
       ENCRYPTION_MASTER_KEY: ${ENCRYPTION_MASTER_KEY}
+      DEDUP_CONVERGENT_SECRET: ${DEDUP_CONVERGENT_SECRET:-}
       RUST_DATAPLANE_SOCKET: /run/dataplane/edge-storage-dataplane.sock
     depends_on:
       kafka:

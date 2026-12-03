@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..models.database import ContentBlock, Object, User
+from ..services import convergent_crypto
 from ..services.dedup_db_batch import batch_writer
 from ..services.encryption import encryption_service
 from ..utils.executors import run_in_heavy_pool
@@ -104,6 +105,11 @@ def _classify_blocks(
         deduplicated_size,
         saved_size,
     )
+
+
+def _keyed_addresses(user_id: str, content_hashes: list) -> list:
+    """Map plaintext SHA-256 block hashes to v2 keyed, per-user storage addresses."""
+    return [convergent_crypto.block_address(user_id, h) for h in content_hashes]
 
 
 def _extract_unique_blocks(
@@ -343,13 +349,24 @@ class EnhancedDeduplicationService:
         return boundaries
 
     async def deduplicate_before_encryption(
-        self, file_data: bytes, file_name: str, user_id: str, db: AsyncSession
+        self,
+        file_data: bytes,
+        file_name: str,
+        user_id: str,
+        db: AsyncSession,
+        keyed_addresses: bool = False,
     ) -> Dict:
         """
         Perform deduplication before encryption for better dedup ratios.
         This finds duplicate blocks across all users if enabled.
 
         Uses parallel hashing for improved performance on large files.
+
+        With ``keyed_addresses`` (encrypted CAS, convergent key v2) every block is
+        identified by ``convergent_crypto.block_address`` — an HMAC of the
+        plaintext hash under the server secret, scoped to ``user_id`` — instead of
+        the raw SHA-256. The plaintext hash is only kept transiently on
+        ``new_blocks[*]["content_hash"]`` (needed to encrypt) and is never stored.
         """
         total_size = len(file_data)
 
@@ -396,6 +413,12 @@ class EnhancedDeduplicationService:
                 time.monotonic() - t0_hash,
             )
             await asyncio.sleep(0)  # Yield after hash — break GIL-contention cascade
+
+        content_hash_by_addr: Dict[str, str] = {}
+        if keyed_addresses:
+            content_hashes = block_hashes
+            block_hashes = await run_in_heavy_pool(_keyed_addresses, user_id, content_hashes)
+            content_hash_by_addr = dict(zip(block_hashes, content_hashes))
 
         # DB batch lookup — load only (block_hash, id), no full ORM instances
         BATCH_SIZE = 10000
@@ -476,6 +499,8 @@ class EnhancedDeduplicationService:
                     await asyncio.sleep(0)
         else:
             new_blocks = []
+        for nb in new_blocks:
+            nb["content_hash"] = content_hash_by_addr.get(nb["hash"], nb["hash"])
         logger.debug("dedup-phase:extract elapsed=%.1fms", (time.monotonic() - t0_phase) * 1000)
 
         # Duplicate block tracking returned in result for stats (no DB write needed —
@@ -505,15 +530,13 @@ class EnhancedDeduplicationService:
         SECURITY: User-specific salt prevents attackers from determining
         if two users have the same file by comparing ciphertexts.
         """
-        # Use PBKDF2 to derive a key from the content hash
+        # LEGACY (v1) key schedule — every input is in the DB, so this key offers no
+        # protection against a DB+disk compromise. New blocks use convergent_crypto v2.
         content_hash = hashlib.sha256(data).digest()
 
-        # CRITICAL FIX: Use user-specific salt to prevent privacy leaks
-        # This prevents cross-user file detection while maintaining per-user dedup
         if user_id:
             salt = hashlib.sha256(f"dedup_user_{user_id}_salt".encode()).digest()
         else:
-            # Fallback for backward compatibility (less secure)
             salt = b"dedup_convergent_encryption_salt"
 
         key = hashlib.pbkdf2_hmac("sha256", content_hash, salt, 100000, dklen=32)
@@ -525,11 +548,15 @@ class EnhancedDeduplicationService:
         block_hash: str,
         user_id: str,
         cas_path: str,
+        key: Optional[bytes] = None,
     ) -> Dict:
         """Convergent-encrypt and store a single dedup block.
 
-        Tries the Rust data plane first (PBKDF2 + AES-GCM + atomic write in
-        native code). Falls back to the Python implementation on failure.
+        ``block_hash`` is the plaintext SHA-256. ``key`` is the v2 block key
+        (``convergent_crypto.block_key_v2``); ``None`` selects the legacy v1 key.
+
+        Tries the Rust data plane first (AES-GCM + atomic write in native code).
+        Falls back to the Python implementation on failure.
         Returns dict with 'success' and 'was_compressed' keys.
         """
         # --- Rust fast path ---
@@ -544,6 +571,7 @@ class EnhancedDeduplicationService:
                     user_id=user_id,
                     cas_path=cas_path,
                     should_compress=True,
+                    key=key,
                 )
                 if result.get("success"):
                     compressed = result.get("was_compressed", False)
@@ -572,26 +600,31 @@ class EnhancedDeduplicationService:
                 )
 
         # --- Python fallback (no compression) ---
-        import hmac as _hmac
+        if key is not None:
+            block_to_store = await run_in_heavy_pool(
+                convergent_crypto.encrypt_block_v2, block_data, key, block_hash
+            )
+        else:
+            import hmac as _hmac
 
-        from cryptography.hazmat.backends import default_backend
-        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+            from cryptography.hazmat.backends import default_backend
+            from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
-        block_key = self.derive_key_from_content(block_data, user_id)
-        synthetic_iv = _hmac.new(
-            block_key,
-            block_hash.encode(),
-            hashlib.sha256,
-        ).digest()[:12]
+            block_key = self.derive_key_from_content(block_data, user_id)
+            synthetic_iv = _hmac.new(
+                block_key,
+                block_hash.encode(),
+                hashlib.sha256,
+            ).digest()[:12]
 
-        cipher = Cipher(
-            algorithms.AES(block_key),
-            modes.GCM(synthetic_iv),
-            backend=default_backend(),
-        )
-        encryptor = cipher.encryptor()
-        encrypted_data = encryptor.update(block_data) + encryptor.finalize()
-        block_to_store = synthetic_iv + encryptor.tag + encrypted_data
+            cipher = Cipher(
+                algorithms.AES(block_key),
+                modes.GCM(synthetic_iv),
+                backend=default_backend(),
+            )
+            encryptor = cipher.encryptor()
+            encrypted_data = encryptor.update(block_data) + encryptor.finalize()
+            block_to_store = synthetic_iv + encryptor.tag + encrypted_data
 
         await asyncio.to_thread(
             os.makedirs,
@@ -625,6 +658,9 @@ class EnhancedDeduplicationService:
         client = get_rust_client()
 
         async def _send_batch(batch: List[Dict]) -> None:
+            # Rust echoes the plaintext hash it verified; results are keyed by
+            # storage address (== plaintext hash for v1 / unkeyed blocks).
+            addr_of = {b["block_hash"]: b.get("address", b["block_hash"]) for b in batch}
             async with sem:
                 try:
                     t0 = time.monotonic()
@@ -634,6 +670,7 @@ class EnhancedDeduplicationService:
                                 "block_data": b["block_data"],
                                 "block_hash": b["block_hash"],
                                 "cas_path": b["cas_path"],
+                                "convergent_key": b.get("convergent_key"),
                             }
                             for b in batch
                         ],
@@ -651,7 +688,7 @@ class EnhancedDeduplicationService:
                     for r in resp.get("results", []):
                         if r.get("success"):
                             compressed = r.get("was_compressed", False)
-                            results[r["block_hash"]] = {
+                            results[addr_of.get(r["block_hash"], r["block_hash"])] = {
                                 "success": True,
                                 "was_compressed": compressed,
                                 "encrypted_size": r.get("encrypted_size", 0),
@@ -698,7 +735,7 @@ class EnhancedDeduplicationService:
         try:
             # Perform deduplication analysis
             dedup_result = await self.deduplicate_before_encryption(
-                file_data, file_name, user_id, db
+                file_data, file_name, user_id, db, keyed_addresses=encrypt
             )
 
             # If dedup was skipped due to size limits, return None
@@ -838,8 +875,13 @@ class EnhancedDeduplicationService:
                     blocks_to_store.append(
                         {
                             "block_data": blk["data"],
-                            "block_hash": blk["hash"],
+                            # Rust verifies sha256(data) == block_hash
+                            "block_hash": blk.get("content_hash", blk["hash"]),
+                            "address": blk["hash"],
                             "cas_path": cp,
+                            "convergent_key": convergent_crypto.block_key_v2(
+                                user_id, blk["hash"]
+                            ),
                         }
                     )
 
@@ -863,18 +905,19 @@ class EnhancedDeduplicationService:
 
             # --- Phase 3: Fallback – retry any blocks not in batch results ---
             for blk_info in blocks_to_store:
-                bh = blk_info["block_hash"]
-                if bh not in batch_results:
+                addr = blk_info["address"]
+                if addr not in batch_results:
                     store_result = await self._store_encrypted_block(
                         blk_info["block_data"],
-                        bh,
+                        blk_info["block_hash"],
                         user_id,
                         blk_info["cas_path"],
+                        key=blk_info["convergent_key"],
                     )
                     if store_result.get("success"):
-                        batch_results[bh] = store_result
+                        batch_results[addr] = store_result
                     else:
-                        logger.error("Failed to store block %s", bh[:12])
+                        logger.error("Failed to store block %s", addr[:12])
 
             # Handle unencrypted blocks (no Rust path needed)
             for blk, cp in zip(new_blocks, cas_paths):
@@ -935,6 +978,7 @@ class EnhancedDeduplicationService:
                     "stored_blocks": stored_blocks,
                     "version": 2,
                     "convergent_encryption": encrypt,
+                    "convergent_key_version": convergent_crypto.CONVERGENT_KEY_VERSION,
                 }
                 existing_object.dedup_info = {
                     "saved_size": dedup_result["saved_size"],
@@ -987,6 +1031,7 @@ class EnhancedDeduplicationService:
                         "stored_blocks": stored_blocks,
                         "version": 2,
                         "convergent_encryption": encrypt,  # Mark as using convergent encryption
+                        "convergent_key_version": convergent_crypto.CONVERGENT_KEY_VERSION,
                     },
                     dedup_info={
                         "saved_size": dedup_result["saved_size"],
