@@ -15,6 +15,7 @@ from typing import Dict, List, Optional, Tuple
 
 import aiofiles
 
+from ..config import settings
 from .preview_optimizer import _fetch_from_cas, preview_optimizer
 
 logger = logging.getLogger(__name__)
@@ -171,7 +172,7 @@ class VideoTranscoder:
         "video/3gpp2",
         "video/hevc",
     }
-    OUTPUT_DIR = "/app/storage/transcoded"
+    OUTPUT_DIR = os.path.join(settings.STORAGE_ROOT, "transcoded")  # /app/storage in Docker
     MAX_TRANSCODE_SIZE = 5 * 1024 * 1024 * 1024  # 5GB safety limit
 
     def __init__(self):

@@ -28,6 +28,8 @@ from typing import Any, Dict, Optional
 
 from aiokafka import AIOKafkaProducer
 
+from ..config import settings
+
 logger = logging.getLogger(__name__)
 
 
@@ -53,7 +55,9 @@ class VideoIngestionService:
     """
 
     KAFKA_TOPIC = "video-processing"
-    OPTIMIZED_DIR = "/app/storage/optimized"
+    # Under STORAGE_ROOT (/app/storage in Docker) rather than a hard-coded
+    # /app path, which is not writable outside the container.
+    OPTIMIZED_DIR = os.path.join(settings.STORAGE_ROOT, "optimized")
 
     # Size limits
     MAX_TRANSCODE_SIZE_GB = float(os.getenv("MAX_TRANSCODE_SIZE_GB", "2"))
