@@ -58,7 +58,7 @@ async def main():
             logger.info(f"{'='*80}")
 
             # Process notifications
-            result = await process_billing_notifications()
+            await process_billing_notifications()
 
             end_time = datetime.now()
             duration = (end_time - start_time).total_seconds()
@@ -66,12 +66,7 @@ async def main():
             logger.info(f"\n{'='*80}")
             logger.info(f"✅ Notification check #{iteration} completed")
             logger.info(f"Duration: {duration:.2f} seconds")
-            logger.info(
-                "Results: sent=%s failed=%s total=%s",
-                result.get("sent"),
-                result.get("failed"),
-                result.get("total_subscriptions"),
-            )
+            # Counts are logged by process_billing_notifications itself.
             logger.info(f"{'='*80}\n")
 
         except Exception as e:
