@@ -163,7 +163,7 @@ if (!directResponse.ok) {
 ```sql
 UPDATE users
 SET plan_type = 'pro'
-WHERE email = 'imman.raj95@gmail.com';
+WHERE email = 'user@example.com';
 ```
 
 **Result:**

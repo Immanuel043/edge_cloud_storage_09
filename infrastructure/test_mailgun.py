@@ -22,10 +22,10 @@ def send_test_email():
     from_name = os.getenv('MAILGUN_FROM_NAME', 'EdgeVault')
     api_url = os.getenv('MAILGUN_API_URL', 'https://api.mailgun.net/v3')
     
-    # Test recipient
-    to_email = "imman.raj95@gmail.com"
-    to_name = "Immanuelraj A"
-    
+    # Test recipient (never hardcoded: set it in .env or the shell)
+    to_email = os.getenv('MAILGUN_TEST_TO')
+    to_name = os.getenv('MAILGUN_TEST_TO_NAME', 'EdgeVault tester')
+
     # Construct API endpoint
     api_endpoint = f"{api_url}/{domain}/messages"
     
@@ -35,12 +35,15 @@ def send_test_email():
     print(f"API Endpoint: {api_endpoint}")
     print(f"Domain: {domain}")
     print(f"From: {from_name} <{from_email}>")
-    print(f"To: {to_name} <{to_email}>")
+    print(f"To: {to_name} <{to_email or 'NOT SET'}>")
     print(f"API Key: {'set' if api_key else 'NOT SET'}")
     print("=" * 60)
     
     if not api_key:
         print("ERROR: MAILGUN_API_KEY not found in .env file")
+        return False
+    if not to_email:
+        print("ERROR: MAILGUN_TEST_TO not set (recipient address for the test email)")
         return False
     
     try:
