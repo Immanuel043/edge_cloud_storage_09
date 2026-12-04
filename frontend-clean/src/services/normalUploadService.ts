@@ -11,6 +11,15 @@
  */
 
 import { API_URL } from '../config/constants';
+import { apiFetch } from '../utils/apiFetch';
+import {
+  HttpStatusError,
+  abortableSleep,
+  isAbortError,
+  isRetryableTransferError,
+  linkedAbortController,
+} from '../utils/transferRetry';
+import { TransientUploadError } from '../utils/uploadErrors';
 
 const API_BASE_URL = API_URL;
 
@@ -70,7 +79,6 @@ interface UploadContext {
   chunkSize: number;
   totalChunks: number;
   uploadedChunks: Set<number>;
-  failedChunks: Set<number>;
   startTime: number;
   bytesUploaded: number;
   onProgress?: ((data: UploadProgressData) => void) | undefined;
@@ -187,7 +195,6 @@ class NormalUploadService {
         chunkSize: chunk_size,
         totalChunks: total_chunks,
         uploadedChunks: new Set(),
-        failedChunks: new Set(),
         startTime: Date.now(),
         bytesUploaded: 0,
         onProgress,
@@ -217,17 +224,18 @@ class NormalUploadService {
 
         // Only cancel on server for user-initiated cancels and non-network errors
         // Network errors should preserve the session for resume
-        const isAbort = error instanceof DOMException && error.name === 'AbortError';
+        const isAbort = isAbortError(error);
         const isNetwork = error instanceof Error && error.message.includes('Internet connection lost');
+        const isTransient = error instanceof TransientUploadError;
 
         if (isAbort) {
           // User cancelled — destroy server session
           this._cancelOnServer(serverUploadId);
-        } else if (!isNetwork) {
+        } else if (!isNetwork && !isTransient) {
           // Other errors — destroy server session
           this._cancelOnServer(serverUploadId);
         }
-        // Network errors: do NOT cancel — preserve session for resume
+        // Network/transient errors: do NOT cancel — preserve session for resume
       }
       if (onError && error instanceof Error) {
         onError(error);
@@ -294,7 +302,6 @@ class NormalUploadService {
         chunkSize: serverStatus.chunk_size,
         totalChunks: serverStatus.total_chunks,
         uploadedChunks: new Set(serverStatus.uploaded_chunks),
-        failedChunks: new Set(),
         startTime: Date.now(),
         bytesUploaded: serverStatus.uploaded_chunks.length * serverStatus.chunk_size,
         onProgress,
@@ -352,20 +359,67 @@ class NormalUploadService {
     missingChunks: number[],
     concurrency: number
   ): Promise<void> {
-    // Create queue from missing chunks only
-    const chunkQueue = [...missingChunks];
+    await this._runChunkWorkers(context, [...missingChunks], concurrency);
+  }
 
-    // Create worker pool
-    const workerCount = Math.min(concurrency, chunkQueue.length);
-    const workers: Promise<void>[] = [];
-    for (let i = 0; i < workerCount; i++) {
-      workers.push(this._chunkUploadWorker(context, chunkQueue));
+  /**
+   * Upload chunks in parallel with queue management
+   */
+  private async _uploadChunked(context: UploadContext, concurrency: number): Promise<void> {
+    const chunkQueue = Array.from({ length: context.totalChunks }, (_, i) => i);
+    await this._runChunkWorkers(context, chunkQueue, concurrency);
+  }
+
+  /**
+   * Drain `chunkQueue` with `concurrency` workers. Each chunk gets its own
+   * bounded retries (_uploadChunkWithRetry); a chunk that still fails ends
+   * the whole upload and stops the other workers' in-flight requests,
+   * rather than being re-queued forever.
+   */
+  private async _runChunkWorkers(
+    context: UploadContext,
+    chunkQueue: number[],
+    concurrency: number
+  ): Promise<void> {
+    const { controller, dispose } = linkedAbortController(context.abortSignal);
+    const signal = controller.signal;
+    let firstError: unknown = null;
+
+    const worker = async (): Promise<void> => {
+      while (chunkQueue.length > 0 && !signal.aborted) {
+        const chunkIndex = chunkQueue.shift();
+        if (chunkIndex === undefined) break;
+
+        try {
+          await this._uploadChunkWithRetry(context, chunkIndex, signal);
+        } catch (error) {
+          if (firstError === null) firstError = error;
+          controller.abort();
+          return;
+        }
+
+        context.uploadedChunks.add(chunkIndex);
+        if (context.onChunkComplete) {
+          context.onChunkComplete(chunkIndex, context.uploadedChunks.size, context.totalChunks);
+        }
+        this._updateProgress(context);
+      }
+    };
+
+    const workerCount = Math.max(1, Math.min(concurrency, chunkQueue.length));
+    try {
+      await Promise.all(Array.from({ length: workerCount }, worker));
+    } finally {
+      dispose();
     }
 
-    // Wait for all workers to complete
-    await Promise.all(workers);
+    // firstError is set before the stop, so it is the failure that ended the
+    // upload, never a sibling's AbortError from our own stop.
+    if (context.abortSignal?.aborted) {
+      throw new DOMException('Upload cancelled', 'AbortError');
+    }
+    if (firstError !== null) throw firstError;
 
-    // Verify all chunks uploaded
     if (context.uploadedChunks.size !== context.totalChunks) {
       throw new Error(
         `Upload incomplete: ${context.uploadedChunks.size}/${context.totalChunks} chunks uploaded`
@@ -374,84 +428,13 @@ class NormalUploadService {
   }
 
   /**
-   * Upload chunks in parallel with queue management
-   */
-  private async _uploadChunked(context: UploadContext, concurrency: number): Promise<void> {
-    const { totalChunks } = context;
-
-    // Create chunk queue
-    const chunkQueue = Array.from({ length: totalChunks }, (_, i) => i);
-
-    // Create worker pool
-    const workers: Promise<void>[] = [];
-    for (let i = 0; i < concurrency; i++) {
-      workers.push(this._chunkUploadWorker(context, chunkQueue));
-    }
-
-    // Wait for all workers to complete
-    await Promise.all(workers);
-
-    // Verify all chunks uploaded
-    if (context.uploadedChunks.size !== totalChunks) {
-      throw new Error(
-        `Upload incomplete: ${context.uploadedChunks.size}/${totalChunks} chunks uploaded`
-      );
-    }
-  }
-
-  /**
-   * Worker that processes chunks from queue
-   */
-  private async _chunkUploadWorker(context: UploadContext, chunkQueue: number[]): Promise<void> {
-    while (chunkQueue.length > 0) {
-      if (context.abortSignal?.aborted) {
-        throw new DOMException('Upload cancelled', 'AbortError');
-      }
-
-      const chunkIndex = chunkQueue.shift();
-      if (chunkIndex === undefined) break;
-
-      try {
-        await this._uploadChunkWithRetry(context, chunkIndex);
-        context.uploadedChunks.add(chunkIndex);
-
-        if (context.onChunkComplete) {
-          context.onChunkComplete(chunkIndex, context.uploadedChunks.size, context.totalChunks);
-        }
-
-        // Update progress
-        this._updateProgress(context);
-      } catch (error) {
-        // Propagate abort errors immediately — don't retry
-        if (error instanceof DOMException && error.name === 'AbortError') {
-          throw error;
-        }
-
-        // Propagate network errors — don't re-queue endlessly
-        if (error instanceof Error && error.message.includes('Internet connection lost')) {
-          throw error;
-        }
-
-        console.error(`Failed to upload chunk ${chunkIndex}:`, error);
-        context.failedChunks.add(chunkIndex);
-
-        // Retry failed chunk (add back to queue)
-        if (chunkQueue.length === 0 && context.failedChunks.size > 0) {
-          // All chunks processed but some failed - retry them
-          chunkQueue.push(...Array.from(context.failedChunks));
-          context.failedChunks.clear();
-        }
-      }
-    }
-  }
-
-  /**
-   * Upload single chunk with exponential backoff retry
+   * Upload single chunk with bounded exponential-backoff retry.
+   * Only transient failures (network, 408/425/429/5xx) are retried.
    */
   private async _uploadChunkWithRetry(
     context: UploadContext,
     chunkIndex: number,
-    retryCount: number = 0
+    signal: AbortSignal
   ): Promise<ChunkUploadResponse> {
     const { file, chunkSize, uploadId } = context;
 
@@ -460,56 +443,62 @@ class NormalUploadService {
     const end = Math.min(start + chunkSize, file.size);
     const chunkBlob = file.slice(start, end);
 
-    const formData = new FormData();
-    formData.append('chunk', chunkBlob);
-    formData.append('chunk_index', chunkIndex.toString());
+    for (let attempt = 0; ; attempt++) {
+      const formData = new FormData();
+      formData.append('chunk', chunkBlob);
+      formData.append('chunk_index', chunkIndex.toString());
 
-    try {
-      const response = await fetch(
-        `${API_BASE_URL}/api/v1/upload/chunk/${uploadId}?chunk_index=${chunkIndex}`,
-        {
-          method: 'POST',
-          credentials: 'include',
-          body: formData,
-          ...(context.abortSignal ? { signal: context.abortSignal } : {}),
-        }
-      );
-
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-      }
-
-      const result = (await response.json()) as ChunkUploadResponse;
-
-      // Track bytes uploaded
-      context.bytesUploaded += end - start;
-
-      return result;
-    } catch (error) {
-      // Don't retry AbortErrors — rethrow immediately
-      if (error instanceof DOMException && error.name === 'AbortError') {
-        throw error;
-      }
-
-      // Retry with exponential backoff
-      if (retryCount < this.maxRetries) {
-        const delay = this.retryDelay * Math.pow(2, retryCount);
-        console.log(
-          `Retrying chunk ${chunkIndex} after ${delay}ms (attempt ${retryCount + 1}/${
-            this.maxRetries
-          })`
+      try {
+        // apiFetch: a 401 (JWT expired mid-upload) raises the session-expired prompt.
+        const response = await apiFetch(
+          `${API_BASE_URL}/api/v1/upload/chunk/${uploadId}?chunk_index=${chunkIndex}`,
+          {
+            method: 'POST',
+            credentials: 'include',
+            body: formData,
+            signal,
+          }
         );
 
-        await this._sleep(delay);
-        return this._uploadChunkWithRetry(context, chunkIndex, retryCount + 1);
-      }
+        if (!response.ok) {
+          throw new HttpStatusError(response.status, response.statusText);
+        }
 
-      // After retries exhausted, provide network-specific error message
-      if (this._isNetworkError(error)) {
-        throw new Error('Upload failed: Internet connection lost. Please check your connection and try again.');
-      }
+        const result = (await response.json()) as ChunkUploadResponse;
 
-      throw error;
+        // Track bytes uploaded
+        context.bytesUploaded += end - start;
+
+        return result;
+      } catch (error) {
+        if (isAbortError(error)) throw error;
+
+        if (isRetryableTransferError(error) && attempt < this.maxRetries) {
+          const delay = this.retryDelay * Math.pow(2, attempt);
+          console.log(
+            `Retrying chunk ${chunkIndex} after ${delay}ms (attempt ${attempt + 1}/${
+              this.maxRetries
+            })`
+          );
+          await abortableSleep(delay, signal);
+          continue;
+        }
+
+        console.error(`Failed to upload chunk ${chunkIndex}:`, error);
+
+        // After retries exhausted, provide network-specific error message
+        if (this._isNetworkError(error)) {
+          throw new Error('Upload failed: Internet connection lost. Please check your connection and try again.');
+        }
+        // Still-transient server errors keep the session for resume.
+        if (error instanceof HttpStatusError && isRetryableTransferError(error)) {
+          throw new TransientUploadError(
+            `Upload failed: server busy (HTTP ${error.status}). Please try again shortly.`,
+            error.status
+          );
+        }
+        throw error;
+      }
     }
   }
 
@@ -641,13 +630,6 @@ class NormalUploadService {
    */
   getUploadStatus(uploadId: string): UploadContext | undefined {
     return this.activeUploads.get(uploadId);
-  }
-
-  /**
-   * Helper: Sleep for delay milliseconds
-   */
-  private _sleep(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
   /**

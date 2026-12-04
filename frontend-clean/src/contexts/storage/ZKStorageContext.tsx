@@ -326,7 +326,7 @@ export const ZKStorageProvider: React.FC<ZKStorageProviderProps> = ({ children }
   const uploadFile = async (
     file: File,
     onProgress?: (progress: UploadProgress) => void,
-    _signal?: AbortSignal
+    signal?: AbortSignal
   ): Promise<{ success: boolean; fileId?: string; encrypted?: boolean }> => {
     console.log('[ZK] Starting ZK encrypted upload via zkUploadService:', file.name);
 
@@ -335,6 +335,7 @@ export const ZKStorageProvider: React.FC<ZKStorageProviderProps> = ({ children }
       const result = await zkUploadService.uploadFile(file, {
         folderId: currentFolder,
         generateThumbnail: true,
+        ...(signal ? { signal } : {}),
         onProgress: (progressData) => {
           if (onProgress) {
             const uploadProgress: UploadProgress = {
