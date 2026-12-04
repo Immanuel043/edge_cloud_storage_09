@@ -335,15 +335,17 @@ function extractAudioCodecString(view: DataView, stsdOffset: number, stsdSize: n
 function parseMvhd(view: DataView, atomOffset: number): MvhdResult {
   const version = view.getUint8(atomOffset + 8);
 
+  // Box header (8) + version/flags (4), then creation and modification
+  // times (8 bytes each in v1, 4 in v0) come before timescale/duration.
   if (version === 1) {
     // 64-bit version
-    const timescale = readUint32(view, atomOffset + 20);
-    const duration = readUint64(view, atomOffset + 24);
+    const timescale = readUint32(view, atomOffset + 28);
+    const duration = readUint64(view, atomOffset + 32);
     return { timescale, duration };
   } else {
     // 32-bit version
-    const timescale = readUint32(view, atomOffset + 12);
-    const duration = readUint32(view, atomOffset + 16);
+    const timescale = readUint32(view, atomOffset + 20);
+    const duration = readUint32(view, atomOffset + 24);
     return { timescale, duration };
   }
 }
@@ -475,8 +477,10 @@ export function parse(headerData: ArrayBuffer, chunkSize = 64 * 1024 * 1024): MP
   const mvhd = findAtomPath(view, moov.offset + 8, moov.offset + moov.size, 'mvhd');
   if (mvhd) {
     const { timescale, duration } = parseMvhd(view, mvhd.offset);
-    result.timescale = timescale;
-    result.duration = duration / timescale;
+    if (timescale > 0) {
+      result.timescale = timescale;
+      result.duration = duration / timescale;
+    }
   }
 
   // Find all trak atoms
@@ -520,10 +524,8 @@ export function parse(headerData: ArrayBuffer, chunkSize = 64 * 1024 * 1024): MP
           const mdhd = findAtomPath(view, trak.offset + 8, trakEnd, 'mdia/mdhd');
           let trackTimescale = result.timescale;
           if (mdhd) {
-            const mdhdVersion = view.getUint8(mdhd.offset + 8);
-            trackTimescale = mdhdVersion === 1
-              ? readUint32(view, mdhd.offset + 20)
-              : readUint32(view, mdhd.offset + 12);
+            // Same layout as mvhd: timescale follows creation/modification times.
+            trackTimescale = parseMvhd(view, mdhd.offset).timescale || trackTimescale;
           }
 
           if (sttsAtom && stscAtom && (stcoAtom || co64Atom) && stszAtom) {
