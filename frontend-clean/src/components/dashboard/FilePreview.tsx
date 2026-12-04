@@ -685,6 +685,10 @@ const FilePreview: React.FC<FilePreviewProps> = ({ file, onClose, darkMode }) =>
             {(previewUrl || !isZKEncrypted) && (
               <iframe
                 src={isZKEncrypted ? previewUrl : `${API_URL}/api/v1/files/${file.id}/download?inline=true`}
+                // A real PDF needs an unsandboxed frame for the browser's viewer,
+                // but a ".pdf" whose stored type is something else (e.g. text/html)
+                // is untrusted markup and must not run script on our origin.
+                sandbox={mimeType === 'application/pdf' ? undefined : ''}
                 className="w-full h-full rounded-lg"
                 style={{ minHeight: '70vh' }}
                 title={file.name}
@@ -724,6 +728,9 @@ const FilePreview: React.FC<FilePreviewProps> = ({ file, onClose, darkMode }) =>
             {(previewUrl || !isZKEncrypted) && (
               <iframe
                 src={previewUrl || `${API_URL}/api/v1/files/${file.id}/download?inline=true`}
+                // Empty sandbox: an uploaded .html/.svg/.xhtml must never run
+                // script on the app origin (it could call the API as the viewer).
+                sandbox=""
                 className="w-full h-full rounded-lg border border-border bg-surface"
                 style={{ minHeight: '70vh' }}
                 title={file.name}

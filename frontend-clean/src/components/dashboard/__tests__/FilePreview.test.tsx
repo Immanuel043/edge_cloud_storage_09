@@ -102,7 +102,14 @@ describe('FilePreview images and documents', () => {
   it('embeds PDFs directly without a preview request', () => {
     show({ name: 'doc.pdf', mime_type: 'application/pdf' });
     expect(screen.getByTitle('doc.pdf')).toHaveAttribute('src', 'http://api.test/api/v1/files/f1/download?inline=true');
+    // The browser's PDF viewer does not run in a sandboxed frame.
+    expect(screen.getByTitle('doc.pdf')).not.toHaveAttribute('sandbox');
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('sandboxes a ".pdf" whose stored type is not PDF', () => {
+    show({ name: 'evil.pdf', mime_type: 'text/html' });
+    expect(screen.getByTitle('evil.pdf')).toHaveAttribute('sandbox', '');
   });
 
   it('offers a download for spreadsheets', async () => {
@@ -114,6 +121,8 @@ describe('FilePreview images and documents', () => {
   it('shows text files in an iframe using the preview blob', async () => {
     show({ name: 'notes.md', mime_type: 'text/markdown' });
     await waitFor(() => expect(screen.getByTitle('notes.md')).toHaveAttribute('src', 'blob:preview-1'));
+    // Text previews may be uploaded HTML; they must never run script on our origin.
+    expect(screen.getByTitle('notes.md')).toHaveAttribute('sandbox', '');
   });
 
   it('plays audio from a fetched blob, and reports failures', async () => {

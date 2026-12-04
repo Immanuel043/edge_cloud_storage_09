@@ -12,6 +12,21 @@ import { getWorkerPool } from './zkDecryptWorkerPool';
 import { bindingId } from '../utils/zkCryptoV2';
 // ==================== Type Definitions ====================
 
+/**
+ * MIME type for a decrypted preview blob. A blob: URL has the app's origin, so
+ * a blob typed as HTML/XHTML/XML or script would run on our origin if it were
+ * framed. Those types (and any unparseable value) are shown as plain text.
+ * SVG keeps its type because previews show images through <img>, where script
+ * does not run; the iframes that could receive one are sandboxed.
+ */
+export function previewSafeMimeType(mime: string | null | undefined): string {
+  const type = (mime ?? '').split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  if (!type || !/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(type)) return 'application/octet-stream';
+  if (type === 'image/svg+xml') return type;
+  if (/html|xml|javascript|ecmascript/.test(type)) return 'text/plain';
+  return type;
+}
+
 export interface FileMetadata {
   file_id?: string;
   encrypted_file_key?: string;
@@ -458,7 +473,7 @@ class ZKStorageService {
 
       // 5. Assemble decrypted chunks into Blob
       const blob = new Blob(decryptedChunks as BlobPart[], {
-        type: (metadata as Record<string, unknown>).mime_type as string || 'application/octet-stream',
+        type: previewSafeMimeType((metadata as Record<string, unknown>).mime_type as string),
       });
       const blobUrl = URL.createObjectURL(blob);
 

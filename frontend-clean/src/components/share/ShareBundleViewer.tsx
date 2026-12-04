@@ -658,6 +658,11 @@ const ShareBundleViewer: React.FC = () => {
           ) : isPdfFile(previewFile) ? (
             <iframe
               src={streamUrl}
+              // Unsandboxed only for a genuine PDF (the browser viewer needs it);
+              // a ".pdf" stored with another type is untrusted markup.
+              sandbox={
+                (previewFile.mime_type || '').toLowerCase() === 'application/pdf' ? undefined : ''
+              }
               className="w-full rounded-lg border-0"
               style={{ minHeight: '70vh' }}
               title={previewFile.name}
@@ -692,6 +697,8 @@ const ShareBundleViewer: React.FC = () => {
             >
               <iframe
                 src={streamUrl}
+                // Empty sandbox: shared .html/.svg must not run script on our origin.
+                sandbox=""
                 className="w-full bg-transparent text-gray-100 font-mono text-sm"
                 style={{ minHeight: '50vh', border: 'none' }}
                 title={previewFile.name}

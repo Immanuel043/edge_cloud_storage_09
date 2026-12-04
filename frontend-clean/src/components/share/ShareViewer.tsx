@@ -462,6 +462,13 @@ const ShareViewer: React.FC = () => {
                     <div className="w-full h-full min-h-[70vh]">
                       <iframe
                         src={getStreamUrl()}
+                        // Unsandboxed only for a genuine PDF (the browser viewer needs it);
+                        // a ".pdf" stored with another type is untrusted markup.
+                        sandbox={
+                          (shareInfo.mime_type || '').toLowerCase() === 'application/pdf'
+                            ? undefined
+                            : ''
+                        }
                         className="w-full h-full rounded-lg border-0"
                         style={{ minHeight: '70vh' }}
                         title={shareInfo.item_name}

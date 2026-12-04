@@ -9,7 +9,7 @@ const pool = vi.hoisted(() => ({ init: vi.fn(), decryptChunk: vi.fn() }));
 vi.mock('../zkEncryptionService', () => zk);
 vi.mock('../zkDecryptWorkerPool', () => ({ getWorkerPool: () => pool }));
 
-import { zkStorageService } from '../zkStorageService';
+import { previewSafeMimeType, zkStorageService } from '../zkStorageService';
 import { ZK_SERVICE_URL } from '../../config/constants';
 
 const meta = (over = {}) => ({
@@ -182,6 +182,29 @@ describe('previewZKFile', () => {
     expect(blobParts.at(-1)).toEqual([[100], [101], [102]]);
     expect(onProgress.mock.calls.at(-1)![0]).toEqual({ stage: 'complete', progress: 100 });
     expect(zk.prepareFileForDecryption).toHaveBeenCalledWith('efk', 'iv', undefined);
+  });
+
+  it('never types the decrypted blob as markup or script', async () => {
+    // A blob: URL has the app origin; an HTML-typed one would run script if framed.
+    const res = await zkStorageService.previewZKFile('f3', meta({ mime_type: 'text/html' }));
+    expect(res.blob?.type).toBe('text/plain');
+  });
+
+  it.each([
+    ['text/html', 'text/plain'],
+    ['TEXT/HTML; charset=utf-8', 'text/plain'],
+    ['application/xhtml+xml', 'text/plain'],
+    ['application/xml', 'text/plain'],
+    ['text/javascript', 'text/plain'],
+    ['image/svg+xml', 'image/svg+xml'],
+    ['application/pdf', 'application/pdf'],
+    ['image/png', 'image/png'],
+    ['text/markdown', 'text/markdown'],
+    ['', 'application/octet-stream'],
+    [undefined, 'application/octet-stream'],
+    ['not a mime', 'application/octet-stream'],
+  ])('previewSafeMimeType(%o) is %s', (input, expected) => {
+    expect(previewSafeMimeType(input)).toBe(expected);
   });
 
   it.each([
