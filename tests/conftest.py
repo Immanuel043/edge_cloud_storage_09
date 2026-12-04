@@ -263,12 +263,12 @@ async def mock_rule(db_session, mock_user) -> OrganizationRule:
 async def async_client(db_session, mock_user, monkeypatch):
     """ASGI client with the DB bound to the test transaction and auth as mock_user.
 
-    Rate limiting needs Redis (FastAPILimiter.init at startup); it is disabled.
+    Rate limiting needs Redis (init_rate_limiter at startup); it is disabled.
     """
     from app import database, dependencies
     from app.main import app
+    from app.utils.rate_limiter_v2 import RateLimiter
     from fastapi import Request, Response
-    from fastapi_limiter.depends import RateLimiter
     from httpx import ASGITransport, AsyncClient
 
     async def _no_limit(self, request: Request, response: Response):

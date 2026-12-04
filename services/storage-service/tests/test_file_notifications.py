@@ -1,6 +1,6 @@
 import asyncio
-import json
 import importlib
+import json
 import os
 import sys
 import types
@@ -32,21 +32,6 @@ _stub_if_missing("psutil", types.ModuleType("psutil"))
 aiokafka_stub = types.ModuleType("aiokafka")
 aiokafka_stub.AIOKafkaProducer = object
 _stub_if_missing("aiokafka", aiokafka_stub)
-fastapi_limiter_stub = types.ModuleType("fastapi_limiter")
-fastapi_limiter_depends_stub = types.ModuleType("fastapi_limiter.depends")
-
-
-class RateLimiterStub:
-    def __init__(self, *args, **kwargs):
-        pass
-
-    async def __call__(self, *args, **kwargs):
-        return None
-
-
-fastapi_limiter_depends_stub.RateLimiter = RateLimiterStub
-_stub_if_missing("fastapi_limiter", fastapi_limiter_stub)
-_stub_if_missing("fastapi_limiter.depends", fastapi_limiter_depends_stub)
 slowapi_stub = types.ModuleType("slowapi")
 slowapi_util_stub = types.ModuleType("slowapi.util")
 slowapi_util_stub.get_remote_address = lambda request: "127.0.0.1"
@@ -63,7 +48,7 @@ finally:
         if _name not in _modules_before and (
             _name == "app.routers"
             or _name.startswith("app.")
-            or _name.split(".")[0] in ("slowapi", "fastapi_limiter", "aiokafka", "psutil")
+            or _name.split(".")[0] in ("slowapi", "aiokafka", "psutil")
         ):
             del sys.modules[_name]
     if "app.routers" in _modules_before:

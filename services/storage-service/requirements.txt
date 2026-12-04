@@ -8,7 +8,7 @@
 # -----------------------------------------------------------------------------
 # Core Framework
 # -----------------------------------------------------------------------------
-fastapi==0.136.3  # newer releases nest included routers; fastapi-limiter 0.1.6 needs flat app.routes
+fastapi==0.165.1
 starlette==1.10.0  # >=1.4 for CVE fixes
 uvicorn[standard]==0.55.0
 python-multipart==0.0.34
@@ -197,8 +197,7 @@ huggingface_hub>=0.23.0  # Required by sentence-transformers
 # -----------------------------------------------------------------------------
 # Rate Limiting
 # -----------------------------------------------------------------------------
-fastapi-limiter==0.1.6  # Production-grade rate limiting with Redis + Lua
-slowapi==0.1.9  # Keep temporarily for gradual migration
+slowapi==0.1.9  # get_remote_address helper; route limits live in app/utils/rate_limiter_v2.py
 
 # -----------------------------------------------------------------------------
 # Email Templates

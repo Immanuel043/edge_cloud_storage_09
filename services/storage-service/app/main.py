@@ -90,28 +90,27 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"Redis connection failed: {e}")
 
-    # Initialize FastAPILimiter for rate limiting.
+    # Initialize per-route rate limiting.
     # Uses the dedicated DB 2 client created by init_redis() so rate-limit
     # counters live in an isolated keyspace (independent FLUSHDB, separate
     # memory telemetry) away from sessions and upload state on DB 0.
     try:
-        from fastapi_limiter import FastAPILimiter
-
         from .database import get_redis_ratelimit
         from .middleware.rate_limiter import RateLimiter
+        from .utils.rate_limiter_v2 import init_rate_limiter
 
         ratelimit_redis = await get_redis_ratelimit()
         if ratelimit_redis is None:
             raise RuntimeError("Rate-limit Redis client not initialized")
-        await FastAPILimiter.init(ratelimit_redis)
-        print("FastAPILimiter initialized with Redis backend (DB 2)")
+        init_rate_limiter(ratelimit_redis)
+        print("Route rate limiter initialized with Redis backend (DB 2)")
 
         # Initialize custom RateLimiter for billing endpoints on the same
         # DB 2 keyspace — billing rate buckets share the ratelimit namespace.
         app.state.rate_limiter = RateLimiter(ratelimit_redis)
         print("Custom RateLimiter initialized for billing endpoints (DB 2)")
     except Exception as e:
-        print(f"Failed to initialize FastAPILimiter: {e}")
+        print(f"Failed to initialize rate limiting: {e}")
 
     # Create storage directories
     try:
@@ -354,14 +353,10 @@ async def lifespan(app: FastAPI):
 
     # === Stop API-coupled services ===
     if settings.is_api_mode:
-        # Close FastAPILimiter
-        try:
-            from fastapi_limiter import FastAPILimiter
+        # Detach the route rate limiter (close_redis() closes the client).
+        from .utils.rate_limiter_v2 import close_rate_limiter
 
-            await FastAPILimiter.close()
-            print("FastAPILimiter closed")
-        except Exception as e:
-            print(f"Error closing FastAPILimiter: {e}")
+        close_rate_limiter()
 
         # Stop background services
         try:

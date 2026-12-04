@@ -1,17 +1,22 @@
 """
-Production-Grade Rate Limiting with fastapi-limiter
+Per-route rate limiting backed by Redis.
 
-This module provides rate limiting functionality using fastapi-limiter,
-which uses Redis + Lua scripts for atomic operations and includes
-proper X-RateLimit-* headers in responses.
+Each limiter is a FastAPI dependency (``Depends(create_rate_limiter(...))``)
+that counts requests in a fixed window with one atomic Lua script on the
+rate-limit Redis DB. Buckets are keyed by caller identity, HTTP method and
+the matched endpoint, so they hold across workers and do not depend
+on how FastAPI lays out included routers.
+
+This replaces fastapi-limiter, which located the route by scanning the flat
+``app.routes`` list; newer FastAPI nests included routers and that lookup
+fails on every request.
 """
 
 import logging
-from typing import Callable, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 import jwt
 from fastapi import Request, Response
-from fastapi_limiter.depends import RateLimiter
 from jwt import PyJWTError as JWTError
 from slowapi.util import get_remote_address
 
@@ -169,6 +174,93 @@ async def rate_limit_callback(request: Request, response: Response, pexpire: int
     )
 
 
+# Fixed window: the first hit in a window sets its expiry. Returns 0 when the
+# request is allowed, otherwise the milliseconds left in the window.
+_LUA_FIXED_WINDOW = """
+local current = redis.call('INCR', KEYS[1])
+if current == 1 then
+    redis.call('PEXPIRE', KEYS[1], ARGV[2])
+end
+if current > tonumber(ARGV[1]) then
+    local ttl = redis.call('PTTL', KEYS[1])
+    if ttl < 0 then
+        redis.call('PEXPIRE', KEYS[1], ARGV[2])
+        ttl = tonumber(ARGV[2])
+    end
+    return ttl
+end
+return 0
+"""
+
+_KEY_PREFIX = "ratelimit"
+_redis: Any = None
+_script: Any = None
+
+
+def init_rate_limiter(redis_client: Any) -> None:
+    """Point every route limiter at ``redis_client`` (the rate-limit DB)."""
+    global _redis, _script
+    _redis = redis_client
+    _script = redis_client.register_script(_LUA_FIXED_WINDOW)
+
+
+def close_rate_limiter() -> None:
+    """Detach from Redis. The client itself is closed by ``close_redis``."""
+    global _redis, _script
+    _redis = None
+    _script = None
+
+
+def _route_key(request: Request) -> str:
+    """Stable id of the matched route: endpoint function + route template.
+
+    With nested routers ``scope["route"].path`` is only the innermost
+    router's part (``/files/{file_id}``), so the endpoint's import path is
+    what makes the key unique; the template keeps keys readable. Both are
+    the same in every worker, unlike ``id()`` of the limiter.
+    """
+    endpoint = request.scope.get("endpoint")
+    route = request.scope.get("route")
+    template = getattr(route, "path_format", None) or getattr(route, "path", None)
+    if endpoint is None:
+        return template or request.scope.get("path", "")
+    name = f"{endpoint.__module__}.{getattr(endpoint, '__qualname__', endpoint)}"
+    return f"{name}:{template}" if template else name
+
+
+class RateLimiter:
+    """FastAPI dependency allowing ``times`` requests per window per caller."""
+
+    def __init__(
+        self,
+        times: int = 1,
+        milliseconds: int = 0,
+        seconds: int = 0,
+        minutes: int = 0,
+        hours: int = 0,
+        identifier: Optional[Callable[[Request], Awaitable[str]]] = None,
+        callback: Optional[Callable[[Request, Response, int], Awaitable[Any]]] = None,
+    ):
+        self.times = times
+        self.window_ms = milliseconds + 1000 * seconds + 60_000 * minutes + 3_600_000 * hours
+        if times < 1 or self.window_ms <= 0:
+            raise ValueError("rate limit needs times >= 1 and a positive window")
+        self.identifier = identifier or get_user_or_ip_identifier
+        self.callback = callback or rate_limit_callback
+
+    async def __call__(self, request: Request, response: Response):
+        if _script is None:
+            raise RuntimeError("rate limiter not initialised; call init_rate_limiter()")
+        caller = await self.identifier(request)
+        key = (
+            f"{_KEY_PREFIX}:{caller}:{request.method}:{_route_key(request)}"
+            f":{self.times}/{self.window_ms}"
+        )
+        pexpire = int(await _script(keys=[key], args=[self.times, self.window_ms]))
+        if pexpire:
+            return await self.callback(request, response, pexpire)
+
+
 def create_rate_limiter(**kwargs) -> RateLimiter:
     """User-scoped limiter for authenticated routes (IP fallback when no token)."""
     return RateLimiter(
@@ -201,6 +293,9 @@ api_write_limiter = lambda: create_rate_limiter(**RateLimitConfig.API_WRITE)
 
 __all__ = [
     "RateLimitConfig",
+    "RateLimiter",
+    "init_rate_limiter",
+    "close_rate_limiter",
     "create_rate_limiter",
     "create_ip_rate_limiter",
     "get_user_identifier",

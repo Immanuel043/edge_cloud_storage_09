@@ -112,7 +112,7 @@ else:
 #        unchanged.
 # DB 1 → (reserved) pure ephemeral cache. Not yet wired; opt-in via a
 #        future `get_redis_cache()` helper once call sites are migrated.
-# DB 2 → rate-limit counters. Wired through FastAPILimiter + the billing
+# DB 2 → rate-limit counters. Wired through the route rate limiter + the billing
 #        RateLimiter in main.py. Isolating this DB lets us FLUSHDB rate
 #        buckets in an incident without blowing away user sessions.
 # DB 3 → (reserved) pub/sub. NOTE: Redis pub/sub channels are GLOBAL across
@@ -153,7 +153,7 @@ def build_redis_url(db_index: int) -> str:
 
 # Client singletons (initialized at startup).
 redis_client = None  # DB 0 — default client (sessions + legacy usage)
-redis_ratelimit_client = None  # DB 2 — FastAPILimiter + billing RateLimiter
+redis_ratelimit_client = None  # DB 2 — route rate limiter + billing RateLimiter
 
 
 async def init_redis():
@@ -161,7 +161,7 @@ async def init_redis():
 
     Creates two clients against the same Redis instance:
       - ``redis_client`` on DB 0 (default, bytes payloads for binary data).
-      - ``redis_ratelimit_client`` on DB 2 (strings, as fastapi-limiter's
+      - ``redis_ratelimit_client`` on DB 2 (strings, as the route limiter's
         Lua scripts expect decoded responses).
 
     Returns the default client so existing callers of
@@ -184,7 +184,7 @@ async def init_redis():
         health_check_interval=30,
     )
 
-    # DB 2 — rate-limit counters. fastapi-limiter and the billing
+    # DB 2 — rate-limit counters. The route limiter and the billing
     # RateLimiter operate on numeric/string keys, so decode_responses=True
     # matches their existing expectations.
     redis_ratelimit_client = await redis.from_url(
@@ -205,9 +205,7 @@ async def init_redis():
 async def close_redis():
     """Close all Redis connections opened by :func:`init_redis`.
 
-    Defensive against double-close: ``FastAPILimiter.close()`` in the app
-    shutdown path closes ``redis_ratelimit_client`` before this runs, so
-    we swallow close-time errors here to keep shutdown idempotent.
+    Close-time errors are swallowed to keep shutdown idempotent.
     """
     global redis_client, redis_ratelimit_client
     if redis_client is not None:
@@ -236,7 +234,7 @@ async def get_redis():
 async def get_redis_ratelimit():
     """Get the rate-limit Redis client (DB 2).
 
-    Used by FastAPILimiter and the billing RateLimiter. Future quota-counter
+    Used by the route rate limiter and the billing RateLimiter. Future quota-counter
     code that should live in an isolated keyspace can also depend on this
     helper instead of ``get_redis``.
     """
