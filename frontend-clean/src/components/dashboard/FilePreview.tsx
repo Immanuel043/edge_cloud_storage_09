@@ -67,24 +67,18 @@ const FilePreview: React.FC<FilePreviewProps> = ({ file, onClose, darkMode }) =>
   // banner with a CTA to open the original in a new tab.
   const [transcodeRejected, setTranscodeRejected] = useState<TranscodeRejection | null>(null);
   const pollTimerRef = useRef<NodeJS.Timeout | null>(null);
+  // Bumped to make the stream-status effect check again (video Try Again).
+  const [streamCheck, setStreamCheck] = useState<number>(0);
+  // Identifies the current loadPreview run; older runs drop their results.
+  const loadIdRef = useRef<number>(0);
 
   // ZK preview state
   const [zkDecryptProgress, setZkDecryptProgress] = useState<ZKDecryptProgress | null>(null);
   const [zkSessionLocked, setZkSessionLocked] = useState<boolean>(false);
 
-  useEffect(() => {
-    if (isAuthenticated) {
-      loadPreview();
-    }
-    return () => {
-      if (previewUrlRef.current) {
-        URL.revokeObjectURL(previewUrlRef.current);
-        previewUrlRef.current = '';
-      }
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [file, isAuthenticated]);
-
+  // Reset per-file view state. Declared before the load effect so it runs
+  // first: otherwise it would wipe errors that loadPreview sets synchronously
+  // (e.g. a locked ZK session).
   useEffect(() => {
     setZoom(1);
     setRotation(0);
@@ -97,6 +91,20 @@ const FilePreview: React.FC<FilePreviewProps> = ({ file, onClose, darkMode }) =>
       pollTimerRef.current = null;
     }
   }, [file?.id, isVideoFile]);
+
+  useEffect(() => {
+    if (isAuthenticated) {
+      loadPreview();
+    }
+    return () => {
+      loadIdRef.current++; // invalidate any in-flight load
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current);
+        previewUrlRef.current = '';
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [file, isAuthenticated]);
 
   useEffect(() => {
     // Skip stream check for non-videos and ZK-encrypted videos (uses SecureMediaController)
@@ -200,7 +208,8 @@ const FilePreview: React.FC<FilePreviewProps> = ({ file, onClose, darkMode }) =>
               return;
             }
 
-            if (headResponse.ok || headResponse.status === 206) {
+            // 202 (conversion started) is also ok, so exclude it explicitly.
+            if (headResponse.status !== 202 && headResponse.ok) {
               // Video is already compatible, no transcoding needed
               clearTimer();
               setStreamReady(true);
@@ -248,7 +257,8 @@ const FilePreview: React.FC<FilePreviewProps> = ({ file, onClose, darkMode }) =>
           credentials: 'include'
         });
 
-        if (headResponse.ok || headResponse.status === 206) {
+        // 202 (conversion started) is also ok, so exclude it explicitly.
+        if (headResponse.status !== 202 && headResponse.ok) {
           clearTimer();
           setStreamReady(true);
           setPreviewWarning(null);
@@ -281,10 +291,18 @@ const FilePreview: React.FC<FilePreviewProps> = ({ file, onClose, darkMode }) =>
       clearTimer();
     };
 
-  }, [isVideoFile, isZKEncrypted, streamUrl, file.id]);
+  }, [isVideoFile, isZKEncrypted, streamUrl, file.id, streamCheck]);
 
   const loadPreview = async (): Promise<void> => {
+    const loadId = ++loadIdRef.current;
+    // True once the file changed or the preview closed after this load began.
+    const stale = (): boolean => loadIdRef.current !== loadId;
+    // Drop a blob URL produced by a stale load instead of showing or leaking it.
+    const discard = (url: string | undefined): void => {
+      if (url) URL.revokeObjectURL(url);
+    };
     setLoading(true);
+    setZkSessionLocked(false);
     setFatalError(null);
     setTranscodeRejected(null);
     setPreviewWarning(null);
@@ -359,14 +377,21 @@ const FilePreview: React.FC<FilePreviewProps> = ({ file, onClose, darkMode }) =>
         const result = await zkStorageService.previewZKFile(
           file.id,
           fileMetadata,
-          (progress: Record<string, unknown>) => setZkDecryptProgress(progress as unknown as ZKDecryptProgress)
+          (progress: Record<string, unknown>) => {
+            if (!stale()) setZkDecryptProgress(progress as unknown as ZKDecryptProgress);
+          }
         );
 
+        if (stale()) {
+          discard(result.blobUrl);
+          return;
+        }
         setPreviewUrl(result.blobUrl ?? '');
         setZkDecryptProgress(null);
         setLoading(false);
         return;
       } catch (error: unknown) {
+        if (stale()) return;
         const errorMessage = getErrorMessage(error);
         console.error('[Preview] ZK preview failed:', error);
         setZkDecryptProgress(null);
@@ -385,10 +410,15 @@ const FilePreview: React.FC<FilePreviewProps> = ({ file, onClose, darkMode }) =>
     if (isAudioFile) {
       try {
         const blobUrl = await fetchAsBlob(streamUrl);
+        if (stale()) {
+          discard(blobUrl);
+          return;
+        }
         setPreviewUrl(blobUrl);
         setLoading(false);
         return;
       } catch (err: unknown) {
+        if (stale()) return;
         console.error('Failed to load audio as blob:', err);
         setPreviewFailure('Failed to load audio preview. Please try downloading the file.', { fatal: true });
         setLoading(false);
@@ -406,16 +436,21 @@ const FilePreview: React.FC<FilePreviewProps> = ({ file, onClose, darkMode }) =>
       const response = await apiFetch(`${API_URL}/api/v1/files/${file.id}/preview?size=large`, {
         credentials: 'include'
       });
+      if (stale()) return;
 
-      if (response.ok) {
-        const blob = await response.blob();
-        setPreviewUrl(URL.createObjectURL(blob));
-        setPreviewWarning(null);
-      } else if (response.status === 202) {
+      // 202 is "still generating" (and response.ok is true for it), so it
+      // must be checked before ok or its body would be shown as the image.
+      if (response.status === 202) {
         setPreviewFailure(
           'Preview is still generating. Video playback will start using the inline player.',
           { fatal: false }
         );
+      } else if (response.ok) {
+        const blob = await response.blob();
+        if (stale()) return;
+        // Don't clear previewWarning here: for videos it carries the stream
+        // status, and loadPreview already cleared it when it started.
+        setPreviewUrl(URL.createObjectURL(blob));
       } else if (response.status === 409) {
         setPreviewFailure(
           'Preview unavailable for this file. You can still stream or download it below.',
@@ -438,10 +473,11 @@ const FilePreview: React.FC<FilePreviewProps> = ({ file, onClose, darkMode }) =>
         );
       }
     } catch (err: unknown) {
+      if (stale()) return;
       console.error('Failed to load preview:', err);
       setPreviewFailure('Failed to load preview. Please try again.', { fatal: false });
     } finally {
-      setLoading(false);
+      if (!stale()) setLoading(false);
     }
   };
 
@@ -611,6 +647,7 @@ const FilePreview: React.FC<FilePreviewProps> = ({ file, onClose, darkMode }) =>
                     setTranscodeRejected(null);
                     setStreamReady(false);
                     setPreviewWarning('Checking video status...');
+                    setStreamCheck((n) => n + 1);
                   }}
                 >
                   Try Again
