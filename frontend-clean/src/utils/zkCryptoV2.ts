@@ -39,6 +39,15 @@ export const ZK_CONSTANTS_V2 = {
   // PBKDF2 fallback (only with explicit user consent)
   PBKDF2_ITERATIONS: 600000,
 
+  // Floors for KDF params read back from the server at login/unlock. A
+  // compromised ZK service could otherwise send weak params, receive a cheap
+  // hash and brute-force the password offline. Each floor is the weakest
+  // value this client has ever registered with (16 MiB is the emergency
+  // memory level; PBKDF2 has always used 600k).
+  MIN_ARGON2_MEMORY: 16384,
+  MIN_ARGON2_ITERATIONS: 2,
+  MIN_PBKDF2_ITERATIONS: 600000,
+
   // Key lengths
   KEY_LENGTH: 32,        // 256 bits
   SALT_LENGTH: 32,       // 256 bits
@@ -236,6 +245,16 @@ export interface Argon2DerivationResult {
 }
 
 /**
+ * Reject a server-supplied PBKDF2 iteration count below the floor (see
+ * ZK_CONSTANTS_V2.MIN_PBKDF2_ITERATIONS).
+ */
+export function assertPbkdf2Iterations(iterations: number): void {
+  if (!Number.isFinite(iterations) || iterations < ZK_CONSTANTS_V2.MIN_PBKDF2_ITERATIONS) {
+    throw new Error(`Refusing weak PBKDF2 parameters from server (${iterations} iterations)`);
+  }
+}
+
+/**
  * Sanitize Argon2 params coming from the server. Older accounts may carry a
  * PBKDF2-style iteration count (e.g. 600000) or null memory.
  */
@@ -246,10 +265,20 @@ export function normalizeArgon2Params(params: {
 }): Argon2Options {
   const it = params.iterations;
   const opts: Argon2Options = {
-    iterations: it && it >= 1 && it <= 10 ? it : ZK_CONSTANTS_V2.ARGON2_ITERATIONS,
+    // Out-of-range counts (legacy PBKDF2-style values, or a weak 0/1) fall back
+    // to the registration default, which is never weaker than what was sent.
+    iterations:
+      it && it >= ZK_CONSTANTS_V2.MIN_ARGON2_ITERATIONS && it <= 10
+        ? it
+        : ZK_CONSTANTS_V2.ARGON2_ITERATIONS,
     parallelism: params.parallelism ?? ZK_CONSTANTS_V2.ARGON2_PARALLELISM,
   };
   if (params.memory) {
+    if (params.memory < ZK_CONSTANTS_V2.MIN_ARGON2_MEMORY) {
+      throw new Error(
+        `Refusing weak Argon2id parameters from server (memory ${params.memory} KiB)`
+      );
+    }
     opts.memory = params.memory;
   }
   return opts;

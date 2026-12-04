@@ -70,5 +70,14 @@ describe('Argon2id parameter handling', () => {
       memory: 32768,
       parallelism: 2,
     });
+    // A weak 1-pass count is never honoured; the default is used instead.
+    expect(normalizeArgon2Params({ iterations: 1, memory: 65536 }).iterations).toBe(
+      ZK_CONSTANTS_V2.ARGON2_ITERATIONS
+    );
+    expect(normalizeArgon2Params({ iterations: 3, memory: 16384 }).memory).toBe(16384);
+    expect(() => normalizeArgon2Params({ iterations: 3, memory: 8 })).toThrow(/weak Argon2id/);
+    expect(() => normalizeArgon2Params({ iterations: 3, memory: 16383 })).toThrow(
+      /weak Argon2id/
+    );
   });
 });

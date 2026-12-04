@@ -39,6 +39,7 @@ import {
   deriveKeyArgon2id,
   deriveKeyArgon2idWithParams,
   normalizeArgon2Params,
+  assertPbkdf2Iterations,
   ZK_CONSTANTS_V2,
   deriveMetadataKey,
   encryptAESGCM as encryptAESGCMv2,
@@ -369,6 +370,7 @@ export async function unlockZKSession(password: string, zkData: ZKData): Promise
           })
         );
       } else {
+        assertPbkdf2Iterations(kdfIterations);
         derivedKey = deriveKeyFromPassword(password, kdfSalt, kdfIterations);
       }
 
@@ -459,6 +461,7 @@ export async function getPasswordHashForLogin(
   } else {
     // Use PBKDF2 (fallback for low-memory devices)
     console.log('[ZK] Login: Using PBKDF2 for key derivation (low-memory fallback)');
+    assertPbkdf2Iterations(kdfIterations);
     derivedKey = deriveKeyFromPassword(password, kdfSalt, kdfIterations);
   }
 

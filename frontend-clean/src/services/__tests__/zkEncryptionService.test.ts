@@ -37,7 +37,23 @@ import {
   ZK_CONSTANTS,
 } from '../../utils/zkCrypto';
 
+import { ZK_CONSTANTS_V2 } from '../../utils/zkCryptoV2';
+
 const CHUNK = ZK_CONSTANTS.CHUNK_SIZE;
+// The real floor is 600k, about 1s per derivation here. Tests about unlock
+// state run legacy PBKDF2 accounts at a fast count with the floor lowered to
+// match; 'refuses weak KDF parameters' checks the real floor.
+const PBKDF2_REAL_MIN = ZK_CONSTANTS_V2.MIN_PBKDF2_ITERATIONS;
+const PBKDF2_FAST = 1000;
+const kdfFloors = ZK_CONSTANTS_V2 as { MIN_PBKDF2_ITERATIONS: number };
+function withFastPbkdf2Floor() {
+  beforeEach(() => {
+    kdfFloors.MIN_PBKDF2_ITERATIONS = PBKDF2_FAST;
+  });
+  afterEach(() => {
+    kdfFloors.MIN_PBKDF2_ITERATIONS = PBKDF2_REAL_MIN;
+  });
+}
 const bytes = (...b: number[]) => new Uint8Array(b);
 const text = (s: string) => Array.from(new TextEncoder().encode(s));
 const arr = (u: Uint8Array) => Array.from(u);
@@ -113,45 +129,76 @@ describe('session lifecycle', () => {
     }
   );
 
-  it('accepts the legacy kdf_iv field and PBKDF2 accounts', async () => {
-    const salt = bytesToHexString(generateSalt());
-    const derived = deriveKeyFromPassword('legacy', salt, 1000);
-    const { encryptedMasterKey, iv } = encryptMasterKey(generateMasterKey(), derived);
-    const data = {
-      kdfSalt: salt,
-      encryptedMasterKey,
-      kdf_iv: iv,
-      kdfAlgorithm: 'pbkdf2' as const,
-      kdfIterations: 1000,
-    };
-    await expect(zk.unlockZKSession('legacy', data)).resolves.toBe(true);
-    await expect(
-      zk.getPasswordHashForLogin('legacy', salt, 1000, 'pbkdf2')
-    ).resolves.toBe(hashDerivedKey(derived));
+  describe('legacy PBKDF2 accounts', () => {
+    withFastPbkdf2Floor();
+
+    it('accepts the legacy kdf_iv field and PBKDF2 accounts', async () => {
+      const salt = bytesToHexString(generateSalt());
+      const derived = deriveKeyFromPassword('legacy', salt, PBKDF2_FAST);
+      const { encryptedMasterKey, iv } = encryptMasterKey(generateMasterKey(), derived);
+      const data = {
+        kdfSalt: salt,
+        encryptedMasterKey,
+        kdf_iv: iv,
+        kdfAlgorithm: 'pbkdf2' as const,
+        kdfIterations: PBKDF2_FAST,
+      };
+      await expect(zk.unlockZKSession('legacy', data)).resolves.toBe(true);
+      await expect(
+        zk.getPasswordHashForLogin('legacy', salt, PBKDF2_FAST, 'pbkdf2')
+      ).resolves.toBe(hashDerivedKey(derived));
+    });
+
+    it('a failed synchronous unlock does not stick to later attempts', async () => {
+      // PBKDF2 unlocks finish without awaiting; a wrong password must not make
+      // every later unlock fail, and a success must not make later ones pass.
+      const salt = bytesToHexString(generateSalt());
+      const derived = deriveKeyFromPassword('legacy', salt, PBKDF2_FAST);
+      const { encryptedMasterKey, iv } = encryptMasterKey(generateMasterKey(), derived);
+      const data = {
+        kdfSalt: salt,
+        encryptedMasterKey,
+        masterKeyIV: iv,
+        kdfAlgorithm: 'pbkdf2' as const,
+        kdfIterations: PBKDF2_FAST,
+      };
+      await expect(zk.unlockZKSession('wrong', data)).resolves.toBe(false);
+      await expect(zk.unlockZKSession('legacy', data)).resolves.toBe(true);
+      zk.lockZKSession();
+      await expect(zk.unlockZKSession('wrong', data)).resolves.toBe(false);
+      expect(zk.isZKSessionUnlocked()).toBe(false);
+
+      const reg = await register();
+      await expect(zk.unlockZKSession('correct horse', { ...reg, kdfSalt: '' })).resolves.toBe(false);
+      await expect(zk.unlockZKSession('correct horse', reg)).resolves.toBe(true);
+    });
   });
 
-  it('a failed synchronous unlock does not stick to later attempts', async () => {
-    // PBKDF2 unlocks finish without awaiting; a wrong password must not make
-    // every later unlock fail, and a success must not make later ones pass.
+  it('refuses weak KDF parameters sent by the server', async () => {
+    // A compromised ZK service must not be able to downgrade the KDF to get a
+    // cheaply brute-forceable login hash.
     const salt = bytesToHexString(generateSalt());
-    const derived = deriveKeyFromPassword('legacy', salt, 1000);
-    const { encryptedMasterKey, iv } = encryptMasterKey(generateMasterKey(), derived);
-    const data = {
-      kdfSalt: salt,
-      encryptedMasterKey,
-      masterKeyIV: iv,
-      kdfAlgorithm: 'pbkdf2' as const,
-      kdfIterations: 1000,
-    };
-    await expect(zk.unlockZKSession('wrong', data)).resolves.toBe(false);
-    await expect(zk.unlockZKSession('legacy', data)).resolves.toBe(true);
-    zk.lockZKSession();
-    await expect(zk.unlockZKSession('wrong', data)).resolves.toBe(false);
-    expect(zk.isZKSessionUnlocked()).toBe(false);
+    await expect(zk.getPasswordHashForLogin('pw', salt, 1, 'pbkdf2')).rejects.toThrow(
+      /weak PBKDF2/
+    );
+    await expect(
+      zk.getPasswordHashForLogin('pw', salt, PBKDF2_REAL_MIN - 1, 'pbkdf2')
+    ).rejects.toThrow(/weak PBKDF2/);
+    await expect(zk.getPasswordHashForLogin('pw', salt, 3, 'argon2id', 8)).rejects.toThrow(
+      /weak Argon2id/
+    );
 
     const reg = await register();
-    await expect(zk.unlockZKSession('correct horse', { ...reg, kdfSalt: '' })).resolves.toBe(false);
-    await expect(zk.unlockZKSession('correct horse', reg)).resolves.toBe(true);
+    await expect(
+      zk.unlockZKSession('correct horse', { ...reg, kdfMemory: 8 })
+    ).resolves.toBe(false);
+    await expect(
+      zk.unlockZKSession('correct horse', {
+        ...reg,
+        kdfAlgorithm: 'pbkdf2' as const,
+        kdfIterations: 1,
+      })
+    ).resolves.toBe(false);
   });
 
   it('login hash matches the registration hash for argon2id', async () => {
