@@ -1,0 +1,204 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const zk = vi.hoisted(() => ({
+  isZKSessionUnlocked: vi.fn(),
+  prepareFileForDecryption: vi.fn(),
+  decryptFileChunk: vi.fn(),
+}));
+const pool = vi.hoisted(() => ({ init: vi.fn(), decryptChunk: vi.fn() }));
+vi.mock('../zkEncryptionService', () => zk);
+vi.mock('../zkDecryptWorkerPool', () => ({ getWorkerPool: () => pool }));
+
+import { zkStorageService } from '../zkStorageService';
+import { ZK_SERVICE_URL } from '../../config/constants';
+
+const meta = (over = {}) => ({
+  encrypted_file_key: 'efk',
+  file_key_iv: 'iv',
+  file_size: 25,
+  chunk_size: 10,
+  mime_type: 'text/plain',
+  ...over,
+});
+
+let fetchMock: ReturnType<typeof vi.fn>;
+let blobParts: unknown[][];
+
+beforeEach(() => {
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  zk.isZKSessionUnlocked.mockReset().mockReturnValue(true);
+  zk.prepareFileForDecryption.mockReset().mockReturnValue(new Uint8Array(32));
+  zk.decryptFileChunk.mockReset().mockImplementation((c: Uint8Array) => c.map((b) => b + 100));
+  pool.init.mockReset().mockResolvedValue(undefined);
+  pool.decryptChunk
+    .mockReset()
+    .mockImplementation(async (c: Uint8Array) => ({ decryptedChunk: c.map((b) => b + 50) }));
+  fetchMock = vi.fn(async (url: string) => {
+    const i = Number(url.split('/').pop());
+    return { ok: true, status: 200, arrayBuffer: async () => new Uint8Array([i]).buffer } as Response;
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  blobParts = [];
+  const RealBlob = Blob;
+  vi.stubGlobal(
+    'Blob',
+    class extends RealBlob {
+      constructor(parts: BlobPart[] = [], opts?: BlobPropertyBag) {
+        super(parts, opts);
+        blobParts.push(parts.map((p) => Array.from(p as Uint8Array)));
+      }
+    }
+  );
+  URL.createObjectURL = vi.fn(() => 'blob:mock');
+  URL.revokeObjectURL = vi.fn();
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe('downloadZKFile', () => {
+  it('refuses when the session is locked', async () => {
+    zk.isZKSessionUnlocked.mockReturnValue(false);
+    await expect(zkStorageService.downloadZKFile('f', 'a.txt', meta())).rejects.toThrow('locked');
+  });
+
+  it('downloads and decrypts chunks in order, saves via a link and reports progress', async () => {
+    vi.useFakeTimers();
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const events: string[] = [];
+    window.addEventListener('downloadProgress', (e: Event) => {
+      events.push(String((e as CustomEvent).detail.progress));
+    });
+    const onProgress = vi.fn();
+
+    const res = await zkStorageService.downloadZKFile('f1', 'a.txt', meta({ metadata_binding: 1 }), onProgress);
+
+    expect(res).toEqual({ success: true, fileName: 'a.txt', size: 25 });
+    expect(fetchMock.mock.calls.map((c) => c[0])).toEqual([0, 1, 2].map((i) => `${ZK_SERVICE_URL}/api/v1/zk/files/f1/chunk/${i}`));
+    expect(zk.prepareFileForDecryption).toHaveBeenCalledWith('efk', 'iv', 'f1');
+    expect(zk.decryptFileChunk.mock.calls.map((c) => c.slice(2))).toEqual([
+      ['f1', 0],
+      ['f1', 1],
+      ['f1', 2],
+    ]);
+    expect(blobParts.at(-1)).toEqual([[100], [101], [102]]);
+    expect(click).toHaveBeenCalled();
+    expect(onProgress.mock.calls.map((c) => c[0].currentStage)).toEqual([
+      'downloading',
+      'decrypting',
+      'downloading',
+      'decrypting',
+      'downloading',
+      'decrypting',
+      'completed',
+    ]);
+    expect(events.length).toBeGreaterThanOrEqual(3);
+    expect(events.slice(-3).map(Number).map(Math.round)).toEqual([33, 67, 100]);
+
+    vi.advanceTimersByTime(10_000);
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:mock');
+    expect(document.querySelector('a[download]')).toBeNull();
+  });
+
+  it('retries a failing chunk with backoff, then succeeds', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    fetchMock
+      .mockResolvedValueOnce({ ok: false, status: 503, statusText: 'Busy' } as Response)
+      .mockRejectedValueOnce(new Error('network'));
+    const p = zkStorageService.downloadZKFile('f', 'a', meta({ file_size: 5 }));
+    await vi.advanceTimersByTimeAsync(2000);
+    await vi.advanceTimersByTimeAsync(4000);
+    await expect(p).resolves.toMatchObject({ success: true });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('gives up after three retries', async () => {
+    vi.useFakeTimers();
+    fetchMock.mockResolvedValue({ ok: false, status: 404, statusText: 'Not Found' } as Response);
+    const p = zkStorageService.downloadZKFile('f', 'a', meta({ file_size: 5 }));
+    const assertion = expect(p).rejects.toThrow('Failed to download chunk 0 after 3 retries: HTTP 404');
+    await vi.advanceTimersByTimeAsync(2000 + 4000 + 8000);
+    await assertion;
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('reports authentication failures as corruption, other errors as-is', async () => {
+    zk.decryptFileChunk.mockImplementationOnce(() => {
+      throw new Error('Decryption failed: tag mismatch');
+    });
+    await expect(zkStorageService.downloadZKFile('f', 'a', meta())).rejects.toThrow(
+      'File corruption detected in chunk 0'
+    );
+    zk.decryptFileChunk.mockImplementationOnce(() => {
+      throw new Error('bad input');
+    });
+    await expect(zkStorageService.downloadZKFile('f', 'a', meta())).rejects.toThrow(
+      'Failed to decrypt chunk 0: bad input'
+    );
+  });
+});
+
+describe('downloadZKFileStreaming', () => {
+  it('decrypts all chunks in the worker pool and assembles them in index order', async () => {
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    // Finish out of order: chunk 0 resolves last.
+    pool.decryptChunk.mockImplementation(async (c: Uint8Array, _k: Uint8Array, i: number) => {
+      await new Promise((r) => setTimeout(r, i === 0 ? 20 : 0));
+      return { decryptedChunk: c.map((b) => b + 50) };
+    });
+    const onProgress = vi.fn();
+    const res = await zkStorageService.downloadZKFileStreaming('f2', 'b.bin', meta({ mime_type: undefined }), onProgress);
+    expect(res).toEqual({ success: true, fileName: 'b.bin', size: 25 });
+    expect(pool.init).toHaveBeenCalled();
+    expect(pool.decryptChunk.mock.calls.map((c) => [c[2], c[3]])).toEqual([
+      [0, 'f2'],
+      [1, 'f2'],
+      [2, 'f2'],
+    ]);
+    expect(blobParts.at(-1)).toEqual([[50], [51], [52]]);
+    expect(onProgress.mock.calls.at(-1)![0].currentStage).toBe('completed');
+  });
+
+  it('refuses when locked and wraps failures', async () => {
+    zk.isZKSessionUnlocked.mockReturnValueOnce(false);
+    await expect(zkStorageService.downloadZKFileStreaming('f', 'a', meta())).rejects.toThrow('locked');
+    pool.decryptChunk.mockRejectedValue(new Error('worker died'));
+    await expect(zkStorageService.downloadZKFileStreaming('f', 'a', meta())).rejects.toThrow(
+      'ZK streaming download failed: worker died'
+    );
+  });
+});
+
+describe('previewZKFile', () => {
+  it('returns a blob URL with the decrypted content', async () => {
+    const onProgress = vi.fn();
+    const res = await zkStorageService.previewZKFile('f3', meta(), onProgress);
+    expect(res.blobUrl).toBe('blob:mock');
+    expect(res.mimeType).toBe('text/plain');
+    expect(blobParts.at(-1)).toEqual([[100], [101], [102]]);
+    expect(onProgress.mock.calls.at(-1)![0]).toEqual({ stage: 'complete', progress: 100 });
+    expect(zk.prepareFileForDecryption).toHaveBeenCalledWith('efk', 'iv', undefined);
+  });
+
+  it.each([
+    [{ encrypted_file_key: '' }, 'Missing encrypted_file_key'],
+    [{ file_key_iv: '' }, 'Missing file_key_iv'],
+  ])('validates metadata %o', async (over, msg) => {
+    await expect(zkStorageService.previewZKFile('f', meta(over))).rejects.toThrow(msg);
+  });
+
+  it('refuses when locked and wraps decryption errors', async () => {
+    zk.isZKSessionUnlocked.mockReturnValueOnce(false);
+    await expect(zkStorageService.previewZKFile('f', meta())).rejects.toThrow('locked');
+    zk.decryptFileChunk.mockImplementationOnce(() => {
+      throw new Error('tag mismatch');
+    });
+    await expect(zkStorageService.previewZKFile('f', meta())).rejects.toThrow(
+      'ZK preview failed: tag mismatch'
+    );
+  });
+});
