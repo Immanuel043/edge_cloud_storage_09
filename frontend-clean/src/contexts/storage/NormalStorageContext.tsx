@@ -127,37 +127,56 @@ export const NormalStorageProvider: React.FC<NormalStorageProviderProps> = ({ ch
   }, []);
 
   // Load files from server
-  const loadFiles = useCallback(async (folderId: string | null = currentFolder): Promise<void> => {
+  // Each load takes a sequence number; only the newest load may apply its
+  // results, so a slow response for a folder you already left cannot
+  // overwrite the listing of the folder you are in now.
+  const loadSeqRef = useRef<number>(0);
+
+  // Loads a folder's contents and throws on failure (used by refresh retries).
+  // Defaults to the folder shown *now*, not the one a caller's closure saw.
+  const fetchFolderContents = useCallback(async (
+    folderId: string | null = currentFolderRef.current
+  ): Promise<void> => {
     if (!token) {
       console.warn('[Normal] No token available for loadFiles');
       return;
     }
 
-    console.log('[Normal] Loading files for folder:', folderId);
+    const seq = ++loadSeqRef.current;
+    const [rawFiles, rawFolders, rawStats] = await Promise.all([
+      storageService.getFiles(token, folderId),
+      storageService.getFolders(token, folderId),
+      storageService.getStorageStats(token),
+    ]);
+    if (seq !== loadSeqRef.current) return; // superseded by a newer load
 
-    try {
-      const [rawFiles, rawFolders, rawStats] = await Promise.all([
-        storageService.getFiles(token, folderId),
-        storageService.getFolders(token, folderId),
-        storageService.getStorageStats(token),
-      ]);
+    const filesArray = rawFiles as FileItem[];
+    const foldersArray = rawFolders as FolderItem[];
+    const statsData = normalizeStorageStats(rawStats);
 
-      const filesArray = rawFiles as FileItem[];
-      const foldersArray = rawFolders as FolderItem[];
-      const statsData = normalizeStorageStats(rawStats);
+    setFiles(filesArray);
+    setFolders(foldersArray);
+    setStorageStats(statsData);
 
-      setFiles(filesArray);
-      setFolders(foldersArray);
-      setStorageStats(statsData);
-
-      // Cache for offline use
-      if (isOnline) {
+    // Cache for offline use; a cache failure is not a load failure.
+    if (isOnline) {
+      try {
         await offlineDB.cacheFiles(filesArray);
         await offlineDB.cacheFolders(foldersArray);
         await offlineDB.cacheStats(statsData);
         await offlineDB.saveSyncTimestamp();
         setLastSyncedAt(new Date().toISOString());
+      } catch (error) {
+        console.error('[Normal] Failed to cache files offline:', error);
       }
+    }
+  }, [token, isOnline]);
+
+  const loadFiles = useCallback(async (
+    folderId: string | null = currentFolderRef.current
+  ): Promise<void> => {
+    try {
+      await fetchFolderContents(folderId);
     } catch (error) {
       console.error('[Normal] Failed to load files:', error);
 
@@ -166,7 +185,7 @@ export const NormalStorageProvider: React.FC<NormalStorageProviderProps> = ({ ch
         await loadOfflineData();
       }
     }
-  }, [token, currentFolder, isOnline, loadOfflineData]);
+  }, [fetchFolderContents, isOnline, loadOfflineData]);
 
   // Auto-load files when authenticated (must be after loadFiles/loadOfflineData definitions)
   useEffect(() => {
@@ -184,27 +203,29 @@ export const NormalStorageProvider: React.FC<NormalStorageProviderProps> = ({ ch
     }
   }, [authLoading, isAuthenticated, token, currentFolder, isOnline, loadFiles, loadOfflineData]);
 
+  // Reload the current folder, retrying up to 3 times. Failures are logged,
+  // not thrown: callers run this after an action that already succeeded.
   const refreshFiles = async (): Promise<void> => {
     if (isRefreshingRef.current) return;
 
     isRefreshingRef.current = true;
-    let attempts = 0;
     const maxAttempts = 3;
-
-    while (attempts < maxAttempts) {
-      try {
-        await loadFiles();
-        isRefreshingRef.current = false;
-        return;
-      } catch (error) {
-        attempts++;
-        if (attempts >= maxAttempts) {
-          console.error('[Normal] Refresh failed after 3 attempts:', error);
-          isRefreshingRef.current = false;
-          throw error;
+    try {
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await fetchFolderContents(currentFolderRef.current);
+          return;
+        } catch (error) {
+          if (attempt >= maxAttempts) {
+            console.error(`[Normal] Refresh failed after ${maxAttempts} attempts:`, error);
+            if (!isOnline) await loadOfflineData();
+            return;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
         }
-        await new Promise((resolve) => setTimeout(resolve, 1000 * attempts));
       }
+    } finally {
+      isRefreshingRef.current = false;
     }
   };
 
@@ -394,8 +415,28 @@ export const NormalStorageProvider: React.FC<NormalStorageProviderProps> = ({ ch
     };
 
     // Check for existing checkpoint (resume path)
+    // Folder the upload targets. The user may navigate away before it finishes.
+    const uploadFolder = currentFolder;
+    // Add the finished file to the listing only if that folder is still shown.
+    const addUploadedFile = (fileId: string, folderId: string | null): void => {
+      if (folderId !== currentFolderRef.current) return;
+      const now = new Date().toISOString();
+      const optimisticFile: FileItem = {
+        id: fileId,
+        name: file.name,
+        size: file.size,
+        mime_type: file.type || 'application/octet-stream',
+        created_at: now,
+        updated_at: now,
+        is_encrypted: true,
+        folder_id: folderId,
+      };
+      setFiles(prev => prev.some(f => f.id === fileId) ? prev : [optimisticFile, ...prev]);
+    };
+
     const checkpoint = loadCheckpoint(file.name, file.size);
     if (checkpoint) {
+      const resumeFolder = checkpoint.folderId ?? null;
       console.log('[Normal] Found checkpoint for', file.name, '— checking server session...');
       const serverStatus = await normalUploadService.getServerUploadStatus(checkpoint.serverUploadId);
 
@@ -411,7 +452,8 @@ export const NormalStorageProvider: React.FC<NormalStorageProviderProps> = ({ ch
 
         try {
           const result = await normalUploadService.resumeUpload(file, checkpoint.serverUploadId, serverStatus, {
-            folderId: currentFolder,
+            // Resume into the folder the upload started in, not the one shown now.
+            folderId: resumeFolder,
             ...(signal ? { signal } : {}),
             onProgress: progressCallback,
             onChunkComplete: (_chunkIndex, uploadedCount, totalChunks) => {
@@ -437,17 +479,7 @@ export const NormalStorageProvider: React.FC<NormalStorageProviderProps> = ({ ch
           clearCheckpoint(file.name, file.size);
 
           // Optimistic UI: inject file immediately
-          const optimisticFile: FileItem = {
-            id: result.file_id,
-            name: file.name,
-            size: file.size,
-            mime_type: file.type || 'application/octet-stream',
-            created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-            is_encrypted: true,
-            folder_id: currentFolder,
-          };
-          setFiles(prev => prev.some(f => f.id === optimisticFile.id) ? prev : [optimisticFile, ...prev]);
+          addUploadedFile(result.file_id, resumeFolder);
 
           requestCache.invalidate(/^files-/);
           requestCache.invalidate(/^folders-/);
@@ -479,7 +511,7 @@ export const NormalStorageProvider: React.FC<NormalStorageProviderProps> = ({ ch
 
     try {
       const result = await normalUploadService.uploadFile(file, {
-        folderId: currentFolder,
+        folderId: uploadFolder,
         ...(signal ? { signal } : {}),
         onProgress: progressCallback,
         onSessionCreated: (uploadId, chunkSize, totalChunks, strategy) => {
@@ -491,7 +523,7 @@ export const NormalStorageProvider: React.FC<NormalStorageProviderProps> = ({ ch
               fileName: file.name,
               fileSize: file.size,
               fileType: file.type,
-              folderId: currentFolder,
+              folderId: uploadFolder,
               strategy,
               chunkSize,
               totalChunks,
@@ -518,17 +550,7 @@ export const NormalStorageProvider: React.FC<NormalStorageProviderProps> = ({ ch
 
       // Optimistic UI: inject the new file into state immediately so the
       // dashboard shows it without waiting for a server round-trip.
-      const optimisticFile: FileItem = {
-        id: result.file_id,
-        name: file.name,
-        size: file.size,
-        mime_type: file.type || 'application/octet-stream',
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-        is_encrypted: true,
-        folder_id: currentFolder,
-      };
-      setFiles(prev => prev.some(f => f.id === optimisticFile.id) ? prev : [optimisticFile, ...prev]);
+      addUploadedFile(result.file_id, uploadFolder);
 
       // Background refresh: reconcile optimistic state with server truth
       requestCache.invalidate(/^files-/);
