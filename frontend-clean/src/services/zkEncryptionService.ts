@@ -328,7 +328,7 @@ export async function unlockZKSession(password: string, zkData: ZKData): Promise
   }
 
   // Start the unlock operation
-  unlockInFlight = (async () => {
+  const attempt = (async () => {
     try {
       console.log('[ZK] Starting session unlock...');
 
@@ -390,13 +390,19 @@ export async function unlockZKSession(password: string, zkData: ZKData): Promise
     } catch (error) {
       console.error('[ZK] Failed to unlock ZK session:', (error as Error).message);
       return false;
-    } finally {
-      // Clear the in-flight guard
-      unlockInFlight = null;
     }
   })();
 
-  return unlockInFlight;
+  // Clear the guard when this attempt settles. This must not live in the
+  // attempt's own `finally`: when it completes without awaiting (PBKDF2
+  // accounts, missing fields) that runs before the assignment below, and the
+  // settled promise would then be returned to every later unlock call.
+  unlockInFlight = attempt;
+  try {
+    return await attempt;
+  } finally {
+    if (unlockInFlight === attempt) unlockInFlight = null;
+  }
 }
 
 /**
@@ -689,12 +695,17 @@ export async function encryptFile(
 
     const { encryptedData, iv, tag } = encryptChunk(chunkData, fileKey, i);
 
+    // Stored V1 format is ciphertext || tag (what decryptChunk/decryptFile read).
+    const data = new Uint8Array(encryptedData.length + tag.length);
+    data.set(encryptedData);
+    data.set(tag, encryptedData.length);
+
     encryptedChunks.push({
       index: i,
-      data: encryptedData,
+      data,
       iv,
       tag,
-      size: encryptedData.length,
+      size: data.length,
     });
 
     if (progressCallback) {
@@ -718,10 +729,9 @@ export async function encryptFile(
     },
   };
 
-  // Zero out the file key from memory
-  if (fileKey instanceof Uint8Array) {
-    fileKey.fill(0);
-  }
+  // The plaintext file key is returned (for thumbnail encryption), so it is
+  // not zeroed here: that left callers with an all-zero key. The caller
+  // owns it and should secureClear() it when done, as with encryptFileV2.
 
   return result;
 }
