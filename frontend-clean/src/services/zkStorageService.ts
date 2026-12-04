@@ -10,6 +10,20 @@ import * as zkEncryptionService from './zkEncryptionService';
 import { getWorkerPool } from './zkDecryptWorkerPool';
 
 import { bindingId } from '../utils/zkCryptoV2';
+import { apiFetch } from '../utils/apiFetch';
+import {
+  HttpStatusError,
+  abortableSleep,
+  isAbortError,
+  isRetryableTransferError,
+} from '../utils/transferRetry';
+
+/**
+ * Chunks fetched+decrypted at once by downloadZKFileStreaming. Bounds memory
+ * to roughly 2 × this × chunk size (encrypted + decrypted) instead of the
+ * whole file, and avoids opening hundreds of requests for a large file.
+ */
+const ZK_DOWNLOAD_CONCURRENCY = 4;
 // ==================== Type Definitions ====================
 
 /**
@@ -52,43 +66,54 @@ export interface DownloadResult {
 
 class ZKStorageService {
   /**
-   * Download encrypted chunk with retry logic
+   * Download one encrypted chunk with bounded exponential-backoff retry.
+   * Only transient failures (network, 408/425/429/5xx) are retried; a 401,
+   * 403 or 404 fails at once.
    */
   private async _downloadChunkWithRetry(
     fileId: string,
     chunkIndex: number,
     retryCount: number = 0,
-    maxRetries: number = 3
+    maxRetries: number = 3,
+    signal?: AbortSignal
   ): Promise<ArrayBuffer> {
     const retryDelay = 2000; // 2 seconds
+    const endpoint = `${ZK_SERVICE_URL}/api/v1/zk/files/${fileId}/chunk/${chunkIndex}`;
 
-    try {
-      const endpoint = `${ZK_SERVICE_URL}/api/v1/zk/files/${fileId}/chunk/${chunkIndex}`;
-      const chunkResponse = await fetch(endpoint, { credentials: 'include' });
+    for (let attempt = retryCount; ; attempt++) {
+      try {
+        // apiFetch: a 401 (JWT expired) raises the session-expired prompt.
+        const chunkResponse = await apiFetch(endpoint, {
+          credentials: 'include',
+          ...(signal ? { signal } : {}),
+        });
 
-      if (!chunkResponse.ok) {
-        throw new Error(`HTTP ${chunkResponse.status}: ${chunkResponse.statusText}`);
-      }
+        if (!chunkResponse.ok) {
+          throw new HttpStatusError(chunkResponse.status, chunkResponse.statusText);
+        }
 
-      return await chunkResponse.arrayBuffer();
-    } catch (error) {
-      // Retry with exponential backoff
-      if (retryCount < maxRetries) {
-        const delay = retryDelay * Math.pow(2, retryCount);
+        return await chunkResponse.arrayBuffer();
+      } catch (error) {
+        if (isAbortError(error)) throw error;
+        const message = (error as Error).message;
+
+        if (!isRetryableTransferError(error)) {
+          throw new Error(`Failed to download chunk ${chunkIndex}: ${message}`);
+        }
+        if (attempt >= maxRetries) {
+          throw new Error(
+            `Failed to download chunk ${chunkIndex} after ${maxRetries} retries: ${message}`
+          );
+        }
+
+        const delay = retryDelay * Math.pow(2, attempt);
         console.log(
           `[ZK Download] Chunk ${chunkIndex} failed, retrying in ${delay}ms (attempt ${
-            retryCount + 1
+            attempt + 1
           }/${maxRetries})`
         );
-
-        await new Promise((resolve) => setTimeout(resolve, delay));
-        return this._downloadChunkWithRetry(fileId, chunkIndex, retryCount + 1, maxRetries);
+        await abortableSleep(delay, signal);
       }
-
-      // Max retries exceeded
-      throw new Error(
-        `Failed to download chunk ${chunkIndex} after ${maxRetries} retries: ${(error as Error).message}`
-      );
     }
   }
 
@@ -293,54 +318,71 @@ class ZKStorageService {
       const workerPool = getWorkerPool();
       await workerPool.init();
 
-      // 5. Download and decrypt chunks in parallel (streaming approach)
-      const decryptedChunks: Uint8Array[] = new Array(totalChunks);
-      const downloadPromises: Promise<void>[] = [];
+      // 5. Download and decrypt chunks with a bounded window. Each decrypted
+      // chunk is wrapped in its own Blob at once, so the plaintext is not held
+      // as N live Uint8Arrays in the JS heap; browsers keep large blob data
+      // outside it (Chrome pages it to disk). The first failure stops the
+      // remaining requests instead of letting them all run on.
+      const parts: Blob[] = new Array<Blob>(totalChunks);
+      const stop = new AbortController();
+      let nextChunk = 0;
+      let chunksDecrypted = 0;
+      let firstError: unknown = null;
 
-      for (let i = 0; i < totalChunks; i++) {
-        const chunkIndex = i;
-        const promise = (async () => {
-          // Download encrypted chunk
-          const encryptedChunk = await this._downloadChunkWithRetry(fileId, chunkIndex, 0, 3);
-          console.log(`[ZK Download] Downloaded chunk ${chunkIndex}: ${encryptedChunk.byteLength} bytes`);
+      const worker = async (): Promise<void> => {
+        while (!stop.signal.aborted) {
+          const chunkIndex = nextChunk++;
+          if (chunkIndex >= totalChunks) return;
+          try {
+            const encryptedChunk = await this._downloadChunkWithRetry(
+              fileId,
+              chunkIndex,
+              0,
+              3,
+              stop.signal
+            );
+            console.log(`[ZK Download] Downloaded chunk ${chunkIndex}: ${encryptedChunk.byteLength} bytes`);
 
-          // Decrypt chunk using worker pool
-          const result = await workerPool.decryptChunk(
-            new Uint8Array(encryptedChunk),
-            fileKey,
-            chunkIndex,
-            fileId
-          );
-          console.log(`[ZK Download] Decrypted chunk ${chunkIndex}: ${result.decryptedChunk.length} bytes`);
+            const result = await workerPool.decryptChunk(
+              new Uint8Array(encryptedChunk),
+              fileKey,
+              chunkIndex,
+              fileId
+            );
+            console.log(`[ZK Download] Decrypted chunk ${chunkIndex}: ${result.decryptedChunk.length} bytes`);
 
-          decryptedChunks[chunkIndex] = result.decryptedChunk;
+            parts[chunkIndex] = new Blob([result.decryptedChunk as BlobPart]);
+            chunksDecrypted++;
+          } catch (error) {
+            if (firstError === null) firstError = error;
+            stop.abort();
+            return;
+          }
 
-          // Update progress
           if (onProgress) {
-            const chunksDecrypted = decryptedChunks.filter(c => c !== undefined).length;
             onProgress({
               currentStage: 'decrypting',
               currentChunk: chunksDecrypted,
               totalChunks,
-              downloadProgress: 100,
+              downloadProgress: (chunksDecrypted / totalChunks) * 100,
               decryptProgress: (chunksDecrypted / totalChunks) * 100,
-              bytesDownloaded: metadata.file_size,
+              bytesDownloaded: Math.min(chunksDecrypted * chunkSize, metadata.file_size || 0),
               totalBytes: metadata.file_size,
               chunksDecrypted,
               isZK: true,
             });
           }
-        })();
+        }
+      };
 
-        downloadPromises.push(promise);
-      }
+      await Promise.all(
+        Array.from({ length: Math.min(ZK_DOWNLOAD_CONCURRENCY, totalChunks) }, worker)
+      );
+      if (firstError !== null) throw firstError;
 
-      // Wait for all chunks to decrypt
-      await Promise.all(downloadPromises);
-
-      // 6. Assemble decrypted chunks into Blob
+      // 6. Assemble the per-chunk Blobs (no copy of the data) in index order
       console.log('[ZK Download] Assembling decrypted chunks...');
-      const blob = new Blob(decryptedChunks as BlobPart[], {
+      const blob = new Blob(parts, {
         type: (metadata as Record<string, unknown>).mime_type as string || 'application/octet-stream',
       });
 

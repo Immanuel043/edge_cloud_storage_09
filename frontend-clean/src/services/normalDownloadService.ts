@@ -381,42 +381,32 @@ class NormalDownloadService {
   }
 
   /**
-   * Native anchor fallback (preferred for very large files)
+   * Hand a large download to the browser's own download manager.
+   *
+   * A plain link to the endpoint streams straight to disk: the backend
+   * authenticates the HTTP-only cookie on this GET and answers with
+   * Content-Disposition: attachment. (fetch() + blob() here would hold the
+   * whole file in tab memory and crash on multi-GB files.) The HEAD request in
+   * downloadFile has already surfaced auth/404 errors before we get here.
    */
   private async _nativeDownload(fileId: string, fileName: string): Promise<void> {
     const url = `${API_URL}/api/v1/files/${fileId}/download`;
-
+    const a = document.createElement('a');
+    a.style.display = 'none';
+    a.href = url;
+    a.download = fileName;
+    a.rel = 'noopener';
+    document.body.appendChild(a);
     try {
-      // Fetch with authentication via HTTP-only cookie
-      const response = await fetch(url, {
-        method: 'GET',
-        credentials: 'include',
-      });
-
-      if (!response.ok) {
-        throw new Error(`Download failed: ${response.status}`);
-      }
-
-      // Get the blob
-      const blob = await response.blob();
-
-      // Create object URL and trigger download
-      const blobUrl = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.style.display = 'none';
-      a.href = blobUrl;
-      a.download = fileName;
-      document.body.appendChild(a);
       a.click();
-
-      // Cleanup
+    } finally {
       setTimeout(() => {
-        document.body.removeChild(a);
-        window.URL.revokeObjectURL(blobUrl);
+        try {
+          document.body.removeChild(a);
+        } catch (_) {
+          /* ignore */
+        }
       }, 1500);
-    } catch (error) {
-      console.error('[Normal Download] Native download failed:', error);
-      throw error;
     }
   }
 

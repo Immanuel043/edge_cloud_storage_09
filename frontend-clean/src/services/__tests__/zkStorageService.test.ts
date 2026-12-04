@@ -42,12 +42,19 @@ beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock);
   blobParts = [];
   const RealBlob = Blob;
+  // Record each Blob's bytes per part; a part that is itself a recorded Blob
+  // (per-chunk Blobs assembled into the file) is expanded to its own parts.
+  const recorded = new WeakMap<Blob, number[][]>();
   vi.stubGlobal(
     'Blob',
     class extends RealBlob {
       constructor(parts: BlobPart[] = [], opts?: BlobPropertyBag) {
         super(parts, opts);
-        blobParts.push(parts.map((p) => Array.from(p as Uint8Array)));
+        const flat = parts.flatMap((p) =>
+          p instanceof RealBlob && recorded.has(p) ? recorded.get(p)! : [Array.from(p as Uint8Array)]
+        );
+        recorded.set(this, flat);
+        blobParts.push(flat);
       }
     }
   );
@@ -116,14 +123,27 @@ describe('downloadZKFile', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
-  it('gives up after three retries', async () => {
+  it('gives up after three retries of a transient failure', async () => {
     vi.useFakeTimers();
-    fetchMock.mockResolvedValue({ ok: false, status: 404, statusText: 'Not Found' } as Response);
+    fetchMock.mockResolvedValue({ ok: false, status: 503, statusText: 'Busy' } as Response);
     const p = zkStorageService.downloadZKFile('f', 'a', meta({ file_size: 5 }));
-    const assertion = expect(p).rejects.toThrow('Failed to download chunk 0 after 3 retries: HTTP 404');
+    const assertion = expect(p).rejects.toThrow('Failed to download chunk 0 after 3 retries: HTTP 503');
     await vi.advanceTimersByTimeAsync(2000 + 4000 + 8000);
     await assertion;
     expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([401, 403, 404])('does not retry a permanent HTTP %i', async (status) => {
+    const expired = vi.fn();
+    window.addEventListener('auth:session-expired', expired);
+    fetchMock.mockResolvedValue({ ok: false, status, statusText: 'Nope' } as Response);
+    await expect(zkStorageService.downloadZKFile('f', 'a', meta({ file_size: 5 }))).rejects.toThrow(
+      `Failed to download chunk 0: HTTP ${status}`
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // A 401 raises the app-wide session-expired prompt.
+    expect(expired).toHaveBeenCalledTimes(status === 401 ? 1 : 0);
+    window.removeEventListener('auth:session-expired', expired);
   });
 
   it('reports authentication failures as corruption, other errors as-is', async () => {
@@ -161,6 +181,44 @@ describe('downloadZKFileStreaming', () => {
     ]);
     expect(blobParts.at(-1)).toEqual([[50], [51], [52]]);
     expect(onProgress.mock.calls.at(-1)![0].currentStage).toBe('completed');
+  });
+
+  it('keeps at most 4 chunk requests in flight', async () => {
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    let inFlight = 0;
+    let peak = 0;
+    fetchMock.mockImplementation(async (url: string) => {
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      await new Promise((r) => setTimeout(r, 1));
+      inFlight--;
+      const i = Number(url.split('/').pop());
+      return { ok: true, status: 200, arrayBuffer: async () => new Uint8Array([i]).buffer } as Response;
+    });
+    pool.decryptChunk.mockImplementation(async (c: Uint8Array) => ({ decryptedChunk: c }));
+    // 20 chunks of 1 byte.
+    await zkStorageService.downloadZKFileStreaming('f', 'big.bin', meta({ file_size: 20, chunk_size: 1 }));
+    expect(fetchMock).toHaveBeenCalledTimes(20);
+    expect(peak).toBe(4);
+    expect(blobParts.at(-1)).toEqual(Array.from({ length: 20 }, (_, i) => [i]));
+  });
+
+  it('stops requesting chunks after one fails for good', async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      const i = Number(url.split('/').pop());
+      if (i === 0) return { ok: false, status: 404, statusText: 'Not Found' } as Response;
+      await new Promise((r) => setTimeout(r, 5));
+      return { ok: true, status: 200, arrayBuffer: async () => new Uint8Array([i]).buffer } as Response;
+    });
+    pool.decryptChunk.mockImplementation(async (c: Uint8Array) => ({ decryptedChunk: c }));
+    await expect(
+      zkStorageService.downloadZKFileStreaming('f', 'big.bin', meta({ file_size: 20, chunk_size: 1 }))
+    ).rejects.toThrow('ZK streaming download failed: Failed to download chunk 0: HTTP 404');
+    // Only the first window was requested; the other 16 chunks never were.
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    // The siblings' in-flight requests were aborted.
+    const signals = fetchMock.mock.calls.map((c) => (c[1] as RequestInit).signal);
+    expect(signals.every((sig) => sig?.aborted)).toBe(true);
   });
 
   it('refuses when locked and wraps failures', async () => {
