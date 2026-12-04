@@ -35,12 +35,23 @@ interface SeekControllerStats {
   duration: number;
 }
 
+/** Thrown by a seek that a newer seek (or cancel()) replaced; not a failure. */
+export class SeekSupersededError extends Error {
+  constructor() {
+    super('Seek superseded by a newer seek');
+    this.name = 'SeekSupersededError';
+  }
+}
+
 export class SeekController {
   private moovData: MP4ParseResult;
   private chunkManager: ChunkManager;
   private chunkSize: number;
   private isSeeking: boolean;
   private lastSeekTime: number;
+  // Incremented by every seek() and cancel(); an older seek that resumes
+  // after an await stops instead of appending its (now stale) chunk.
+  private seekId = 0;
 
   constructor(
     moovData: MP4ParseResult,
@@ -66,6 +77,8 @@ export class SeekController {
       this.chunkManager.abort();
     }
 
+    const id = ++this.seekId;
+    const superseded = (): boolean => id !== this.seekId;
     this.isSeeking = true;
     this.lastSeekTime = targetTime;
 
@@ -81,17 +94,22 @@ export class SeekController {
 
       // Prepare buffer for seek (clear if needed)
       await this.prepareBuffer(sourceBuffer, keyframe.time);
+      if (superseded()) throw new SeekSupersededError();
 
       // Reset append queue
       appendQueue.reset();
 
-      // Fetch the chunk containing the keyframe
+      // Fetch the chunk containing the keyframe. abort() only cancels the
+      // network fetch, so a newer seek may have started while this chunk
+      // was decrypting: never append it then.
       const decrypted = await this.chunkManager.getChunk(keyframe.chunkIndex);
+      if (superseded()) throw new SeekSupersededError();
 
       // If the keyframe is not at the start of chunk, we might need to include
       // data from the beginning of the chunk for proper decoding
       // For now, append the full chunk and let MSE handle it
       await appendQueue.append(decrypted);
+      if (superseded()) throw new SeekSupersededError();
 
       this.isSeeking = false;
 
@@ -101,6 +119,10 @@ export class SeekController {
         byteOffset: keyframe.byteOffset,
       };
     } catch (error) {
+      // A replaced seek fails with whatever the abort caused (AbortError,
+      // "AppendQueue aborted", ...); report it uniformly and leave the
+      // seeking flag to the seek that replaced it.
+      if (superseded()) throw error instanceof SeekSupersededError ? error : new SeekSupersededError();
       this.isSeeking = false;
       throw error;
     }
@@ -252,6 +274,7 @@ export class SeekController {
    * Cancel current seek
    */
   cancel(): void {
+    this.seekId++;
     this.isSeeking = false;
     this.chunkManager.abort();
   }

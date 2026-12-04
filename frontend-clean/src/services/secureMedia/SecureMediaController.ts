@@ -15,7 +15,7 @@ import type { MP4ParseResult } from './MP4Parser';
 import { AppendQueue, isSafari, isIOSSafari } from './AppendQueue';
 import { BufferManager } from './BufferManager';
 import { ChunkManager } from './ChunkManager';
-import { SeekController } from './SeekController';
+import { SeekController, SeekSupersededError } from './SeekController';
 import { ZK_CONFIG } from '../../config/constants';
 
 /**
@@ -826,10 +826,16 @@ export class SecureMediaController {
       this.currentChunkIndex = result.chunkIndex + 1;
 
       console.log(`[SecureMediaController] Seek complete, actual time: ${result.actualTime}s`);
+      this._onBuffering?.(false);
     } catch (error) {
+      if (error instanceof SeekSupersededError) {
+        // Replaced by a newer seek (which owns the buffering state) or
+        // cancelled by lock()/destroy(): not an error to show the user.
+        if (!this.seekController?.isSeekInProgress()) this._onBuffering?.(false);
+        return;
+      }
       console.error('[SecureMediaController] Seek failed:', error);
       this._emitError(MediaErrorCodes.SEEK_FAILED, error instanceof Error ? error.message : String(error));
-    } finally {
       this._onBuffering?.(false);
     }
   }

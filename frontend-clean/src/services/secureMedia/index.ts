@@ -12,7 +12,7 @@ export type { MediaErrorCode } from './SecureMediaController';
 export { AppendQueue, isSafari, isIOSSafari, getRecommendedSliceSize } from './AppendQueue';
 export { BufferManager } from './BufferManager';
 export { ChunkManager } from './ChunkManager';
-export { SeekController } from './SeekController';
+export { SeekController, SeekSupersededError } from './SeekController';
 
 // MP4 Parser utilities
 export { parse as parseMP4, timeToByteOffset, byteOffsetToChunkIndex } from './MP4Parser';
