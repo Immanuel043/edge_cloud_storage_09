@@ -163,11 +163,12 @@ class ZKDecryptWorkerPool {
       this._processQueue();
     } else if (message.type === 'DECRYPT_ERROR') {
       const { jobId, chunkIndex, error } = message.data;
-      const job = this.jobs.get(jobId || -1);
+      // jobId 0 is a valid id, so test for undefined rather than falsiness.
+      const job = jobId === undefined ? undefined : this.jobs.get(jobId);
 
       if (job) {
-        job.reject(new Error(`Chunk ${chunkIndex || 'unknown'} decryption failed: ${error}`));
-        this.jobs.delete(jobId || -1);
+        job.reject(new Error(`Chunk ${chunkIndex ?? 'unknown'} decryption failed: ${error}`));
+        this.jobs.delete(jobId!);
       }
 
       // Return worker to available pool
@@ -248,8 +249,11 @@ class ZKDecryptWorkerPool {
       // Create job object
       const job: QueuedJob = {
         jobId,
-        encryptedChunk: encryptedChunk.buffer as ArrayBuffer, // Convert to ArrayBuffer
-        fileKey: fileKey.buffer as ArrayBuffer,
+        // Copy before transferring: the caller reuses fileKey for every chunk, and a
+        // view's .buffer may be larger than the view. Transferring the original would
+        // detach the caller's key (breaking later chunks) or send the wrong bytes.
+        encryptedChunk: encryptedChunk.slice().buffer as ArrayBuffer,
+        fileKey: fileKey.slice().buffer as ArrayBuffer,
         chunkIndex,
       };
 
@@ -302,7 +306,9 @@ class ZKDecryptWorkerPool {
     this.workers = [];
     this.availableWorkers = [];
     this.jobQueue = [];
+    const pending = [...this.jobs.values()];
     this.jobs.clear();
+    pending.forEach((job) => job.reject(new Error('Worker pool terminated')));
     this.initialized = false;
 
     console.log('[WorkerPool] All workers terminated');

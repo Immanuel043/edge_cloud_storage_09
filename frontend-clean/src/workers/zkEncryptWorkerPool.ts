@@ -164,9 +164,14 @@ export class ZKEncryptWorkerPool {
    */
   terminate(): void {
     console.log(`[ZK Encrypt Pool] Terminating ${this.workers.length} workers`);
+    const pending = [
+      ...this.workers.flatMap(({ currentTask }) => (currentTask ? [currentTask] : [])),
+      ...this.taskQueue,
+    ];
     this.workers.forEach(({ worker }) => worker.terminate());
     this.workers = [];
     this.taskQueue = [];
+    pending.forEach((task) => task.reject(new Error('Encrypt worker pool terminated')));
   }
 
   /**
