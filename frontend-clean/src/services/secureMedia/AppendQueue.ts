@@ -63,6 +63,10 @@ export class AppendQueue {
   private isProcessing: boolean;
   private aborted: boolean;
   private pendingPromises: PendingPromise[];
+  // Bumped by abort()/reset(). A processing loop started under an older
+  // generation stops at its next await instead of appending stale
+  // (pre-seek) segments or running alongside a newer loop.
+  private generation: number;
 
   /**
    * @param sourceBuffer - SourceBuffer instance
@@ -75,6 +79,7 @@ export class AppendQueue {
     this.isProcessing = false;
     this.aborted = false;
     this.pendingPromises = [];
+    this.generation = 0;
   }
 
   /**
@@ -144,8 +149,10 @@ export class AppendQueue {
     }
 
     this.isProcessing = true;
+    const generation = this.generation;
+    const stale = (): boolean => this.aborted || generation !== this.generation;
 
-    while (this.queue.length > 0 && !this.aborted) {
+    while (this.queue.length > 0 && !stale()) {
       const item = this.queue.shift();
       if (!item) continue;
 
@@ -155,8 +162,8 @@ export class AppendQueue {
           await this._waitForUpdateEnd();
         }
 
-        // Check if we're aborted
-        if (this.aborted) {
+        // Check if we're aborted (or were, and have since been reset)
+        if (stale()) {
           if (item.reject) {
             item.reject(new Error('AppendQueue aborted'));
           }
@@ -192,7 +199,10 @@ export class AppendQueue {
       }
     }
 
-    this.isProcessing = false;
+    // A newer loop owns the flag after abort()/reset().
+    if (generation === this.generation) {
+      this.isProcessing = false;
+    }
   }
 
   /**
@@ -228,6 +238,7 @@ export class AppendQueue {
    */
   abort(): void {
     this.aborted = true;
+    this.generation++;
     this.queue = [];
 
     // Reject all pending promises
@@ -259,6 +270,7 @@ export class AppendQueue {
    * Reset the queue for reuse
    */
   reset(): void {
+    this.generation++;
     this.queue = [];
     this.isProcessing = false;
     this.aborted = false;
