@@ -49,8 +49,12 @@ export const sanitizeInput = (input: unknown): unknown => {
 
 export function sanitizeUrl(url: string): string {
   const trimmed = url.trim();
-  // Block dangerous URL protocols
-  if (/^(javascript|data|vbscript):/i.test(trimmed)) {
+  // Check the scheme the way browsers parse it: leading C0 controls/spaces
+  // are dropped and tabs/newlines removed anywhere, so "java\tscript:" and
+  // "\x01javascript:" would otherwise run as javascript: URLs.
+  // eslint-disable-next-line no-control-regex
+  const scheme = trimmed.replace(/[\t\n\r]/g, '').replace(/^[\x00-\x20]+/, '');
+  if (/^(javascript|data|vbscript):/i.test(scheme)) {
     return '';
   }
   return trimmed;
