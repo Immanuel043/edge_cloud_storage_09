@@ -119,6 +119,7 @@ export class SecureMediaController {
   private isReady: boolean;
   private useBlobFallback: boolean;
   private blobUrl: string | null;
+  private mediaSourceUrl: string | null = null;
   private _preloadedData: Uint8Array | null;
 
   // Components
@@ -203,6 +204,12 @@ export class SecureMediaController {
     }
 
     // Check MSE support with detailed logging - use proper codec strings
+    // Register callbacks first so support-check failures below reach onError.
+    if (options.onProgress) this._onProgress = options.onProgress;
+    if (options.onError) this._onError = options.onError;
+    if (options.onReady) this._onReady = options.onReady;
+    if (options.onBuffering) this._onBuffering = options.onBuffering;
+
     const codecChecks: CodecChecks = {
       hasMediaSource: !!window.MediaSource,
       // Check various codec combinations for better compatibility
@@ -243,10 +250,6 @@ export class SecureMediaController {
     this.videoElement = videoElement;
     this.metadata = metadata;
     // Only set callbacks from options if provided (don't overwrite if already set via methods)
-    if (options.onProgress) this._onProgress = options.onProgress;
-    if (options.onError) this._onError = options.onError;
-    if (options.onReady) this._onReady = options.onReady;
-    if (options.onBuffering) this._onBuffering = options.onBuffering;
 
     console.log(`[SecureMediaController] Initializing for file ${fileId}`, {
       hasMetadata: !!metadata,
@@ -471,7 +474,8 @@ export class SecureMediaController {
 
       // Handle sourceopen
       const onSourceOpen = (): void => {
-        if (!this.mediaSource || !this.moovData || !this.chunkManager || !this.bufferManager) {
+        // bufferManager is created below, so it must not be required here.
+        if (!this.mediaSource || !this.moovData || !this.chunkManager) {
           reject(new Error('Required components not initialized'));
           return;
         }
@@ -522,7 +526,8 @@ export class SecureMediaController {
 
       // Set video source
       if (this.videoElement) {
-        this.videoElement.src = URL.createObjectURL(this.mediaSource);
+        this.mediaSourceUrl = URL.createObjectURL(this.mediaSource);
+        this.videoElement.src = this.mediaSourceUrl;
       }
     });
   }
@@ -748,11 +753,18 @@ export class SecureMediaController {
     try {
       // Calculate which chunk to fetch next
       const bufferedEnd = this.bufferManager.getBufferedEnd(currentTime);
-      const nextByteOffset = bufferedEnd * (this.metadata.file_size / this.moovData.duration);
-      const nextChunkIndex = Math.floor(nextByteOffset / this.chunkSize);
+      // Estimate the chunk from the average byte rate. Fragmented MP4s often
+      // report duration 0, which would make this NaN; fall back to sequential.
+      const duration = this.moovData.duration;
+      const nextChunkIndex =
+        duration > 0
+          ? Math.floor((bufferedEnd * (this.metadata.file_size / duration)) / this.chunkSize)
+          : NaN;
 
       // Don't re-fetch chunks we already have
-      const startChunk = Math.max(nextChunkIndex, this.currentChunkIndex);
+      const startChunk = Number.isFinite(nextChunkIndex)
+        ? Math.max(nextChunkIndex, this.currentChunkIndex)
+        : this.currentChunkIndex;
 
       if (startChunk >= this.chunkManager.totalChunks) {
         // We've fetched everything
@@ -973,12 +985,10 @@ export class SecureMediaController {
       }
     }
 
-    if (this.mediaSource && this.videoElement?.src) {
-      try {
-        URL.revokeObjectURL(this.videoElement.src);
-      } catch (e) {
-        // Ignore
-      }
+    // videoElement.src was cleared above, so revoke the URL we created.
+    if (this.mediaSourceUrl) {
+      URL.revokeObjectURL(this.mediaSourceUrl);
+      this.mediaSourceUrl = null;
     }
 
     console.log('[SecureMediaController] Session locked, all data cleared');
