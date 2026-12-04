@@ -24,11 +24,13 @@ export default defineConfig({
       ],
       // Enforced floor (CI fails below it), set just under current coverage.
       // Raise it as tests are added; the long-term target is 80/80/80/75.
+      // Measured over files the tests load (no coverage.include), so an
+      // untested module is not counted until a test imports it.
       thresholds: {
-        lines: 23,
-        statements: 22,
-        functions: 22,
-        branches: 17,
+        lines: 81,
+        statements: 80,
+        functions: 78,
+        branches: 67,
       },
     },
     include: ['src/**/*.{test,spec}.{js,jsx,ts,tsx}'],
