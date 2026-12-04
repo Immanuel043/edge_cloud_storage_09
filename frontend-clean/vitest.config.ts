@@ -27,10 +27,10 @@ export default defineConfig({
       // Measured over files the tests load (no coverage.include), so an
       // untested module is not counted until a test imports it.
       thresholds: {
-        lines: 81,
-        statements: 80,
-        functions: 78,
-        branches: 67,
+        lines: 93,
+        statements: 92,
+        functions: 90,
+        branches: 80,
       },
     },
     include: ['src/**/*.{test,spec}.{js,jsx,ts,tsx}'],

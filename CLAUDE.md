@@ -156,7 +156,7 @@ Separate FastAPI service with its own PostgreSQL database. Handles FIDO2/WebAuth
 ## Testing
 
 - **Backend**: pytest with asyncio auto mode, in-memory SQLite, `tests/conftest.py` provides fixtures (`api_client`, `mock_user`, `mock_file`, `mock_redis`, etc.). Coverage target: 80%.
-- **Frontend**: Vitest + jsdom + React Testing Library. Coverage floor enforced via `coverage.thresholds` in `vitest.config.ts` (currently 81% lines / 80% statements / 67% branches, measured over files the tests load; ~25% across all of `src/`); target 80% lines/statements, 75% branches.
+- **Frontend**: Vitest + jsdom + React Testing Library. Coverage floor enforced via `coverage.thresholds` in `vitest.config.ts` (currently 93% lines / 92% statements / 80% branches, measured over files the tests load; ~28% across all of `src/`); target 80% lines/statements, 75% branches.
 - **Web Service**: Jest.
 - **CI** (`.github/workflows/test.yml`): Runs all three test suites + linting (Black, isort, Flake8, Bandit) against PostgreSQL 15 and Redis 7.
 
