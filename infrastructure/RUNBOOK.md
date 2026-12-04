@@ -225,7 +225,7 @@ The zero-knowledge service is kept apart from the storage side:
   `.env`; their variables are listed in `docker-compose.yml` (the
   `zk-encryption-service` environment, shared as the `&zk-env` anchor). Storage-side services still load `.env`, but
   `ZK_POSTGRES_PASSWORD`, `ZK_DATABASE_URL`, `ZK_REDIS_URL` and `ZK_SECRET_KEY`
-  are blanked in them (`x-zk-secrets-blanked`). A new ZK variable must be added
+  are blanked in them (`x-storage-blanked-secrets`). A new ZK variable must be added
   to the `&zk-env` block, and to the blanked list if it is a secret.
 - **Signing key:** `ZK_SECRET_KEY` must differ from `SECRET_KEY`. Changing it
   logs out every ZK session (tokens are 120 min anyway).
@@ -234,4 +234,11 @@ The zero-knowledge service is kept apart from the storage side:
   join it as well as `edge-cloud-network`.
 - **Redis:** ZK sessions, token blacklist and rate limits are in `zk-redis`, not
   the shared Redis. Inspect with `docker exec edge-zk-redis redis-cli`.
+- **Backups:** `zk-postgres-backup` encrypts with `ZK_BACKUP_ENCRYPTION_KEY`; the
+  main `postgres-backup` uses `BACKUP_ENCRYPTION_KEY`. Storage-side containers
+  hold neither (`x-storage-blanked-secrets`). ZK backups taken before
+  2026-12-04 were encrypted with `BACKUP_ENCRYPTION_KEY`; to restore one, pass
+  that key for the single command:
+  `docker exec -e BACKUP_ENCRYPTION_KEY="$OLD_KEY" edge-zk-postgres-backup /scripts/pg-restore.sh /backups/<file>`.
+  They age out after the 30-day retention.
 

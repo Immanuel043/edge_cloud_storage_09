@@ -4,16 +4,19 @@ x-logging: &default-logging
     max-size: "50m"
     max-file: "3"
 
-# ZK isolation. Storage-side services load the shared .env, which also holds
-# the ZK service's secrets. Those containers must not see them: a compromised
-# storage worker (e.g. file-analysis running OCR/ffmpeg on uploads) could
-# otherwise log into zk_db or mint ZK session tokens. Merged into each
-# env_file: .env service's environment; explicit values override env_file.
-x-zk-secrets-blanked: &zk-secrets-blanked
+# Secrets that storage-side services must not see. They load the shared .env,
+# which also holds the ZK service's secrets and the backup encryption keys. A
+# compromised storage worker (e.g. file-analysis running OCR/ffmpeg on
+# uploads) could otherwise log into zk_db, mint ZK session tokens, or decrypt
+# database backups. Merged into each env_file: .env service's environment;
+# explicit values override env_file. No storage app code reads any of these.
+x-storage-blanked-secrets: &storage-blanked-secrets
   ZK_POSTGRES_PASSWORD: ""
   ZK_DATABASE_URL: ""
   ZK_REDIS_URL: ""
   ZK_SECRET_KEY: ""
+  BACKUP_ENCRYPTION_KEY: ""
+  ZK_BACKUP_ENCRYPTION_KEY: ""
 
 services:
   # PostgreSQL Database
@@ -453,7 +456,10 @@ services:
       DB_PASSWORD: ${ZK_POSTGRES_PASSWORD}
       DB_NAME: zk_db
       BACKUP_DIR: /backups
-      BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY}
+      # Own key: the main backups' key cannot open ZK backups (which hold the
+      # wrapped master keys and login hashes). Backups taken before this key
+      # existed were encrypted with BACKUP_ENCRYPTION_KEY; see RUNBOOK.
+      BACKUP_ENCRYPTION_KEY: ${ZK_BACKUP_ENCRYPTION_KEY:?ZK_BACKUP_ENCRYPTION_KEY must be set}
       RETENTION_DAYS: "30"
       LABEL: zk-postgres
     networks:
@@ -693,7 +699,7 @@ services:
       # clamav:
       #   condition: service_healthy  # Disabled for ARM Mac compatibility
     environment:
-      <<: *zk-secrets-blanked
+      <<: *storage-blanked-secrets
       # API-only: background timers run in storage-worker (see `combined_worker`)
       WORKER_MODE: api
       DB_HOST: postgres
@@ -849,7 +855,7 @@ services:
     entrypoint: []
     command: ["python", "-m", "app.workers.combined_worker"]
     environment:
-      <<: *zk-secrets-blanked
+      <<: *storage-blanked-secrets
       WORKER_MODE: worker
       DATABASE_URL: ${DATABASE_URL}
       REDIS_URL: ${REDIS_URL}
@@ -1021,7 +1027,7 @@ services:
       storage-service:
         condition: service_healthy
     environment:
-      <<: *zk-secrets-blanked
+      <<: *storage-blanked-secrets
       DB_HOST: postgres
       DATABASE_URL: ${DATABASE_URL}
       REDIS_URL: ${REDIS_URL}
@@ -1151,7 +1157,7 @@ services:
         reservations:
           memory: 256M
     environment:
-      <<: *zk-secrets-blanked
+      <<: *storage-blanked-secrets
       DATABASE_URL: ${DATABASE_URL}
       REDIS_URL: ${REDIS_URL}
       KAFKA_BROKERS: kafka:9092
@@ -1194,7 +1200,7 @@ services:
         reservations:
           memory: 512M
     environment:
-      <<: *zk-secrets-blanked
+      <<: *storage-blanked-secrets
       DATABASE_URL: ${DATABASE_URL}
       REDIS_URL: ${REDIS_URL}
       KAFKA_BROKERS: kafka:9092
@@ -1242,7 +1248,7 @@ services:
     entrypoint: []
     command: ["python", "-m", "app.workers.es_indexing_worker"]
     environment:
-      <<: *zk-secrets-blanked
+      <<: *storage-blanked-secrets
       DATABASE_URL: ${DATABASE_URL}
       REDIS_URL: ${REDIS_URL}
       KAFKA_BROKERS: kafka:9092
@@ -1292,7 +1298,7 @@ services:
         reservations:
           memory: 1G
     environment:
-      <<: *zk-secrets-blanked
+      <<: *storage-blanked-secrets
       DATABASE_URL: ${DATABASE_URL}
       REDIS_URL: ${REDIS_URL}
       KAFKA_BROKERS: kafka:9092
@@ -1340,7 +1346,7 @@ services:
         reservations:
           memory: 2G
     environment:
-      <<: *zk-secrets-blanked
+      <<: *storage-blanked-secrets
       DATABASE_URL: ${DATABASE_URL}
       REDIS_URL: ${REDIS_URL}
       KAFKA_BROKERS: kafka:9092
