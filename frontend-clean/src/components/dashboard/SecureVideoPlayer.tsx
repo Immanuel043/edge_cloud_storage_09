@@ -71,7 +71,7 @@ const SecureVideoPlayer: React.FC<SecureVideoPlayerProps> = ({
     seek,
     togglePlay,
     lock,
-    clearError,
+    retry,
   } = useSecureVideoPlayer(fileId, videoMeta);
 
   // Local state
@@ -285,7 +285,7 @@ const SecureVideoPlayer: React.FC<SecureVideoPlayerProps> = ({
           <p className="text-lg">Playback Error</p>
           <p className="text-sm text-gray-400 mt-2">{error.message}</p>
           <button
-            onClick={clearError}
+            onClick={retry}
             className="mt-4 px-4 py-2 bg-primary hover:bg-primary/90 rounded-lg transition-colors"
             type="button"
           >
@@ -315,6 +315,7 @@ const SecureVideoPlayer: React.FC<SecureVideoPlayerProps> = ({
         <div className="absolute inset-0 flex items-center justify-center">
           <button
             onClick={togglePlay}
+            aria-label={isPlaying ? 'Pause' : 'Play'}
             className="p-4 rounded-full bg-white/20 hover:bg-white/30 transition-colors"
             type="button"
           >
@@ -332,6 +333,7 @@ const SecureVideoPlayer: React.FC<SecureVideoPlayerProps> = ({
           <div
             className="relative h-1 bg-white/30 rounded-full cursor-pointer mb-4 group"
             onClick={handleProgressClick}
+            data-testid="seek-bar"
           >
             {/* Buffer progress */}
             <div
@@ -356,6 +358,7 @@ const SecureVideoPlayer: React.FC<SecureVideoPlayerProps> = ({
               {/* Play/Pause */}
               <button
                 onClick={togglePlay}
+                aria-label={isPlaying ? 'Pause' : 'Play'}
                 className="text-white hover:text-primary transition-colors"
                 type="button"
               >
@@ -365,6 +368,7 @@ const SecureVideoPlayer: React.FC<SecureVideoPlayerProps> = ({
               {/* Skip back */}
               <button
                 onClick={skipBack}
+                aria-label="Back 10 seconds"
                 className="text-white hover:text-primary transition-colors"
                 type="button"
               >
@@ -374,6 +378,7 @@ const SecureVideoPlayer: React.FC<SecureVideoPlayerProps> = ({
               {/* Skip forward */}
               <button
                 onClick={skipForward}
+                aria-label="Forward 10 seconds"
                 className="text-white hover:text-primary transition-colors"
                 type="button"
               >
@@ -384,6 +389,7 @@ const SecureVideoPlayer: React.FC<SecureVideoPlayerProps> = ({
               <div className="flex items-center gap-2">
                 <button
                   onClick={toggleMute}
+                  aria-label={isMuted ? 'Unmute' : 'Mute'}
                   className="text-white hover:text-primary transition-colors"
                   type="button"
                 >
@@ -396,6 +402,7 @@ const SecureVideoPlayer: React.FC<SecureVideoPlayerProps> = ({
                   step="0.1"
                   value={isMuted ? 0 : volume}
                   onChange={handleVolumeChange}
+                  aria-label="Volume"
                   className="w-20 h-1 bg-white/30 rounded-full appearance-none cursor-pointer"
                 />
               </div>
@@ -412,6 +419,7 @@ const SecureVideoPlayer: React.FC<SecureVideoPlayerProps> = ({
                 onClick={lock}
                 className="text-white hover:text-warning transition-colors"
                 title="Lock session"
+                aria-label="Lock session"
                 type="button"
               >
                 <Lock size={20} />
@@ -420,6 +428,7 @@ const SecureVideoPlayer: React.FC<SecureVideoPlayerProps> = ({
               {/* Fullscreen */}
               <button
                 onClick={toggleFullscreen}
+                aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
                 className="text-white hover:text-primary transition-colors"
                 type="button"
               >

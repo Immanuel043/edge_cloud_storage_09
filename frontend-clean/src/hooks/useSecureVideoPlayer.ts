@@ -46,6 +46,8 @@ export interface UseSecureVideoPlayerReturn extends SecureVideoState {
   lock: () => void;
   getStats: () => MediaStats | null;
   clearError: () => void;
+  /** Clear the error and re-initialise playback from scratch. */
+  retry: () => void;
   canPlay: boolean;
 }
 
@@ -67,6 +69,8 @@ export function useSecureVideoPlayer(
 
   // Track when video element is mounted
   const [videoMounted, setVideoMounted] = useState<boolean>(false);
+  // Bumped by retry() to re-run the init effect.
+  const [attempt, setAttempt] = useState<number>(0);
 
   const [state, setState] = useState<SecureVideoState>({
     isReady: false,
@@ -213,7 +217,7 @@ export function useSecureVideoPlayer(
       controller.destroy();
       controllerRef.current = null;
     };
-  }, [fileId, metadataKey, zkSessionUnlocked, videoMounted]);
+  }, [fileId, metadataKey, zkSessionUnlocked, videoMounted, attempt]);
 
   // Handle session lock/unlock
   useEffect(() => {
@@ -286,6 +290,11 @@ export function useSecureVideoPlayer(
     setState((s) => ({ ...s, error: null }));
   }, []);
 
+  const retry = useCallback((): void => {
+    setState((s) => ({ ...s, error: null, isReady: false }));
+    setAttempt((a) => a + 1);
+  }, []);
+
   // Computed values
   const progress = useMemo<number>(() => {
     if (state.duration === 0) return 0;
@@ -327,6 +336,7 @@ export function useSecureVideoPlayer(
     // Utilities
     getStats,
     clearError,
+    retry,
 
     // Convenience
     canPlay: state.isReady && !state.isLocked && !state.error,
