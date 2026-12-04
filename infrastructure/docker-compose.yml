@@ -899,6 +899,52 @@ services:
 
   # Zero-Knowledge Encryption Service (FastAPI)
   # IMPORTANT: Uses SEPARATE database from Storage Service
+  # One-shot: move ZK files from the shared storage_data volume (storage_data/zk)
+  # to their own zk_storage_data volume, so storage-side containers can no
+  # longer delete, corrupt or enumerate ZK ciphertext. Copies only into an
+  # empty volume, checks file count and total bytes, and leaves a marker so
+  # later runs are no-ops. Never deletes the source: remove storage_data/zk by
+  # hand once ZK downloads are confirmed (RUNBOOK, "ZK isolation").
+  zk-storage-migrate:
+    image: alpine:3.20
+    container_name: edge-zk-storage-migrate
+    logging: *default-logging
+    network_mode: none
+    volumes:
+      - storage_data:/from:ro
+      - zk_storage_data:/to
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        marker=/to/.migrated-from-storage-data
+        if [ -f "$$marker" ]; then echo "[zk-migrate] already migrated"; exit 0; fi
+        if [ -n "$$(ls -A /to)" ]; then
+          echo "[zk-migrate] ERROR: zk_storage_data is not empty but has no marker; refusing"
+          exit 1
+        fi
+        if [ -d /from/zk ]; then
+          echo "[zk-migrate] copying storage_data/zk -> zk_storage_data"
+          cp -a /from/zk/. /to/
+          count() { find "$$1" -type f ! -name .migrated-from-storage-data | wc -l; }
+          bytes() { find "$$1" -type f ! -name .migrated-from-storage-data -exec stat -c %s {} + | awk '{s+=$$1} END {print s+0}'; }
+          src="$$(count /from/zk) $$(bytes /from/zk)"
+          dst="$$(count /to) $$(bytes /to)"
+          if [ "$$src" != "$$dst" ]; then
+            echo "[zk-migrate] ERROR: mismatch (files bytes) source=$$src copy=$$dst; clearing copy"
+            find /to -mindepth 1 -delete
+            exit 1
+          fi
+          chown "$$(stat -c %u:%g /from/zk)" /to
+          echo "[zk-migrate] verified $$dst (files bytes)"
+        else
+          # Fresh install: nothing to move. appuser in the ZK image is uid 1000.
+          chown 1000:1000 /to
+          echo "[zk-migrate] no storage_data/zk; starting empty"
+        fi
+        touch "$$marker"
+    restart: "no"
+
   zk-encryption-service:
     build:
       context: ../
@@ -913,6 +959,8 @@ services:
         condition: service_healthy
       zk-redis:
         condition: service_healthy
+      zk-storage-migrate:
+        condition: service_completed_successfully
     # default: reached by nginx/Prometheus; zk-internal: its own DB and Redis.
     networks:
       - default
@@ -991,7 +1039,8 @@ services:
     ports:
       - "127.0.0.1:8002:8002"
     volumes:
-      - storage_data:/app/storage
+      # Own volume, not the shared storage_data (see zk-storage-migrate).
+      - zk_storage_data:/app/storage/zk
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:8002/health || exit 1"]
       interval: 20s
@@ -1459,6 +1508,9 @@ volumes:
   zk_postgres_data:
     driver: local
   zk_redis_data:
+    driver: local
+  # ZK ciphertext chunks, mounted only into zk-encryption-service.
+  zk_storage_data:
     driver: local
   redis_data:
     driver: local

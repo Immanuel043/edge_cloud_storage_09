@@ -16,6 +16,7 @@ import psutil
 import os
 from datetime import datetime, timezone
 
+from app.config import settings
 from app.database import engine, get_db, get_redis
 import structlog
 
@@ -86,7 +87,9 @@ async def system_health() -> Dict[str, Any]:
         cpu_percent = psutil.cpu_percent(interval=0.1)
         cpu_count = psutil.cpu_count()
         memory = psutil.virtual_memory()
-        disk = psutil.disk_usage('/app/storage' if os.path.exists('/app/storage') else '/')
+        # The ZK volume is mounted at ZK_STORAGE_PATH, not /app/storage.
+        storage_path = settings.ZK_STORAGE_PATH
+        disk = psutil.disk_usage(storage_path if os.path.exists(storage_path) else '/')
         process = psutil.Process(os.getpid())
         process_memory = process.memory_info()
 

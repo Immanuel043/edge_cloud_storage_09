@@ -241,4 +241,32 @@ The zero-knowledge service is kept apart from the storage side:
   that key for the single command:
   `docker exec -e BACKUP_ENCRYPTION_KEY="$OLD_KEY" edge-zk-postgres-backup /scripts/pg-restore.sh /backups/<file>`.
   They age out after the 30-day retention.
+- **Files:** ZK ciphertext lives in its own `zk_storage_data` volume, mounted only
+  into `zk-encryption-service` at `/app/storage/zk`. It used to be
+  `storage_data/zk`, shared with every storage container.
+
+### One-time ZK file migration (first deploy after 2026-12-04)
+
+`zk-storage-migrate` copies `storage_data/zk` into `zk_storage_data` before the
+ZK service starts (copy only into an empty volume, file count and bytes
+checked, marker `.migrated-from-storage-data` makes later runs no-ops). Stop the
+ZK services first so no upload lands in the old location mid-copy:
+
+```bash
+cd infrastructure
+docker compose stop zk-encryption-service zk-billing-scheduler
+docker compose up -d
+docker logs edge-zk-storage-migrate   # expect "verified <files> <bytes>"
+```
+
+If it fails, the ZK service stays down (it depends on the migration) and the
+source is untouched; fix the cause and run `docker compose up -d` again.
+
+Disk use is doubled until the old copy is removed. After confirming ZK
+downloads work, delete it (this is the step that actually takes the files out
+of storage containers' reach):
+
+```bash
+docker run --rm -v infrastructure_storage_data:/s alpine rm -rf /s/zk
+```
 
