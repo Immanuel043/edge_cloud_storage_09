@@ -40,6 +40,8 @@ const SearchBar: React.FC<SearchBarProps> = ({ onSearch, zkMode = false, files =
   const searchRef = useRef<HTMLDivElement>(null);
   const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasFetchedSmartSearch = useRef(false);
+  // Latest autocomplete request; older responses are ignored.
+  const suggestSeq = useRef(0);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent): void => {
@@ -68,15 +70,21 @@ const SearchBar: React.FC<SearchBarProps> = ({ onSearch, zkMode = false, files =
           const data = (await response.json()) as SmartSearchStatus;
           setSmartSearchStatus(data);
           if (!data.semantic_enabled) setSmartSearchEnabled(false);
+        } else {
+          // No status means the smart endpoint can't be trusted, and the AI
+          // toggle stays disabled, so fall back to plain search.
+          setSmartSearchEnabled(false);
         }
       } catch (error: unknown) {
         console.error('Failed to fetch smart search status:', error);
+        setSmartSearchEnabled(false);
       }
     };
     void fetchSmartSearchStatus();
   };
 
   const fetchSuggestions = async (searchQuery: string): Promise<void> => {
+    const seq = ++suggestSeq.current;
     if (searchQuery.length < 2) {
       setSuggestions([]);
       return;
@@ -99,6 +107,7 @@ const SearchBar: React.FC<SearchBarProps> = ({ onSearch, zkMode = false, files =
       );
       if (response.ok) {
         const data = (await response.json()) as { suggestions?: string[] };
+        if (seq !== suggestSeq.current) return; // a newer query is in flight
         setSuggestions(data.suggestions || []);
       }
     } catch (error: unknown) {
@@ -238,6 +247,8 @@ const SearchBar: React.FC<SearchBarProps> = ({ onSearch, zkMode = false, files =
   };
 
   const clearSearch = (): void => {
+    if (debounceTimer.current) clearTimeout(debounceTimer.current);
+    suggestSeq.current++; // drop any autocomplete still in flight
     setQuery('');
     setSuggestions([]);
     setShowSuggestions(false);
@@ -459,7 +470,7 @@ const SearchBar: React.FC<SearchBarProps> = ({ onSearch, zkMode = false, files =
                 onChange={(e) =>
                   setFilters({
                     ...filters,
-                    size_min: e.target.value ? parseInt(e.target.value) * 1048576 : '',
+                    size_min: e.target.value ? Math.round(parseFloat(e.target.value) * 1048576) : '',
                   })
                 }
                 placeholder="0"
@@ -473,7 +484,7 @@ const SearchBar: React.FC<SearchBarProps> = ({ onSearch, zkMode = false, files =
                 onChange={(e) =>
                   setFilters({
                     ...filters,
-                    size_max: e.target.value ? parseInt(e.target.value) * 1048576 : '',
+                    size_max: e.target.value ? Math.round(parseFloat(e.target.value) * 1048576) : '',
                   })
                 }
                 placeholder="1000"
