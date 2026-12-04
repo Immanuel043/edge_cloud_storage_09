@@ -1,61 +1,26 @@
 # Elasticsearch Persistence Configuration
 
-This document explains how to run the Edge Cloud Storage system with or without Elasticsearch data persistence.
+Elasticsearch index data is stored in the `elasticsearch_data` named volume,
+mounted by the base `docker-compose.yml`. It persists across container
+restarts and recreation (`docker compose up -d --build`) in every mode: dev
+(`-f docker-compose.dev.yml`), prod, `./start-dev.sh` and `./start-prod.sh`.
 
-## Overview
+`docker-compose.persistent.yml` used to be the only file that mounted this
+volume. The RUNBOOK's prod commands never included it, so production lost its
+search index whenever Elasticsearch was recreated. That overlay is now a no-op
+kept so existing commands still work.
 
-The system supports two modes:
-
-### 🔧 Development Mode (Non-Persistent)
-- **Default behavior**
-- Elasticsearch data stored in container memory
-- Data is **lost** when containers restart
-- Faster for testing and development
-- No disk space used for search index
-
-### 🚀 Production Mode (Persistent)
-- Elasticsearch data stored in Docker volume
-- Data **persists** across container restarts
-- Required for production deployments
-- Uses disk space for search index
-
-## Usage
-
-### Starting in Development Mode (Non-Persistent)
+To start with an empty index (for example in dev), remove the volume while the
+stack is down and re-index (see "Migrating Existing Files" below):
 
 ```bash
 cd infrastructure
-./start-dev.sh
+docker compose down
+docker volume rm infrastructure_elasticsearch_data
 ```
 
-Or manually:
-```bash
-docker-compose -f docker-compose.yml up -d
-```
-
-### Starting in Production Mode (Persistent)
-
-```bash
-cd infrastructure
-./start-prod.sh
-```
-
-Or manually:
-```bash
-docker-compose -f docker-compose.yml -f docker-compose.persistent.yml up -d
-```
-
-## How It Works
-
-### Development Mode
-- Uses base `docker-compose.yml`
-- Elasticsearch has **no volume mount**
-- Data stored in container filesystem (lost on restart)
-
-### Production Mode
-- Uses `docker-compose.yml` + `docker-compose.persistent.yml` overlay
-- Elasticsearch mounts `elasticsearch_data` volume
-- Data persists in named Docker volume
+Snapshots are separate: they go to the `elasticsearch_snapshots` volume via the
+`es-snapshot-runner` sidecar (production profile).
 
 ## Managing Persistent Data
 
@@ -66,16 +31,16 @@ docker volume ls
 
 ### Inspect Elasticsearch Volume
 ```bash
-docker volume inspect edge-cloud-network_elasticsearch_data
+docker volume inspect infrastructure_elasticsearch_data
 ```
 
 ### Backup Elasticsearch Data
 ```bash
 # Create backup
-docker run --rm -v edge-cloud-network_elasticsearch_data:/data -v $(pwd):/backup alpine tar czf /backup/elasticsearch-backup.tar.gz -C /data .
+docker run --rm -v infrastructure_elasticsearch_data:/data -v $(pwd):/backup alpine tar czf /backup/elasticsearch-backup.tar.gz -C /data .
 
 # Restore backup
-docker run --rm -v edge-cloud-network_elasticsearch_data:/data -v $(pwd):/backup alpine sh -c "cd /data && tar xzf /backup/elasticsearch-backup.tar.gz"
+docker run --rm -v infrastructure_elasticsearch_data:/data -v $(pwd):/backup alpine sh -c "cd /data && tar xzf /backup/elasticsearch-backup.tar.gz"
 ```
 
 ### Remove Elasticsearch Volume (Clear All Search Data)
@@ -84,25 +49,11 @@ docker run --rm -v edge-cloud-network_elasticsearch_data:/data -v $(pwd):/backup
 docker-compose down
 
 # Remove volume
-docker volume rm edge-cloud-network_elasticsearch_data
+docker volume rm infrastructure_elasticsearch_data
 
 # Restart services
 ./start-prod.sh
 ```
-
-## Environment Variables
-
-In `.env` file:
-
-```bash
-# Set to false for development (no persistence)
-ELASTICSEARCH_PERSISTENCE=false
-
-# Set to true for production (with persistence)
-ELASTICSEARCH_PERSISTENCE=true
-```
-
-**Note:** The environment variable is for documentation/reference. The actual persistence is controlled by which docker-compose files you use when starting services.
 
 ## Migrating Existing Files to Search Index
 
@@ -123,7 +74,7 @@ This will:
 
 For production deployments:
 
-1. ✅ **Always use persistence** (`./start-prod.sh`)
+1. ✅ **Persistence is on by default** (`elasticsearch_data` volume)
 2. ✅ **Regular backups** of the elasticsearch_data volume
 3. ✅ **Monitor disk space** for the volume
 4. ✅ **Run migration** to index existing files
@@ -138,8 +89,10 @@ For production deployments:
 - Check if files are indexed: See "Migrating Existing Files" above
 
 ### Container restart loses all search data
-- You're running in **development mode**
-- Switch to **production mode** with `./start-prod.sh`
+- Check the volume is mounted: `docker inspect edge-elasticsearch --format '{{json .Mounts}}'`
+  should list `infrastructure_elasticsearch_data` at `/usr/share/elasticsearch/data`
+- If the stack was started from another directory, its project name (and so
+  the volume name) differs: `docker volume ls | grep elasticsearch_data`
 
 ### Volume taking too much disk space
 - Check volume size: `docker system df -v`

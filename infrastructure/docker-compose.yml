@@ -311,6 +311,10 @@ services:
       - "path.repo=/es-snapshots"
     # ports removed: ES only accessible within Docker network (no auth enabled)
     volumes:
+      # Index data must survive container recreation (`up --build` recreates
+      # it). This used to live only in docker-compose.persistent.yml, which the
+      # RUNBOOK's prod commands never included, so prod lost its index.
+      - elasticsearch_data:/usr/share/elasticsearch/data
       - elasticsearch_snapshots:/es-snapshots
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health | grep -qE '\"status\":\"(green|yellow)\"'"]

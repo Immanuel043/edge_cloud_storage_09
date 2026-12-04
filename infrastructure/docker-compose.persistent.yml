@@ -1,5 +1,6 @@
-# Override file for production with Elasticsearch persistence
-# Use with: docker-compose -f docker-compose.yml -f docker-compose.persistent.yml up -d
+# Kept for compatibility with existing commands: docker-compose.yml now mounts
+# elasticsearch_data itself, so this overlay changes nothing (compose merges
+# volumes by container path). Safe to drop from your commands.
 
 services:
   elasticsearch:
