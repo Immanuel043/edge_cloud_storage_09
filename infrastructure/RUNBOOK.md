@@ -216,3 +216,22 @@ curl -s http://localhost:9090/api/v1/alerts \
 - Verifying images that were rebuilt today actually run cleanly.
 
 For sustained dev work on this hardware, stay on the dev override.
+
+## ZK isolation
+
+The zero-knowledge service is kept apart from the storage side:
+
+- **Secrets:** `zk-encryption-service` and `zk-billing-scheduler` do not load
+  `.env`; their variables are listed in `docker-compose.yml` (the
+  `zk-encryption-service` environment, shared as the `&zk-env` anchor). Storage-side services still load `.env`, but
+  `ZK_POSTGRES_PASSWORD`, `ZK_DATABASE_URL`, `ZK_REDIS_URL` and `ZK_SECRET_KEY`
+  are blanked in them (`x-zk-secrets-blanked`). A new ZK variable must be added
+  to the `&zk-env` block, and to the blanked list if it is a secret.
+- **Signing key:** `ZK_SECRET_KEY` must differ from `SECRET_KEY`. Changing it
+  logs out every ZK session (tokens are 120 min anyway).
+- **Network:** `zk-postgres`, `zk-redis` and `zk-postgres-backup` are only on the
+  `edge-zk-internal` network (internal, no internet). Only the two ZK services
+  join it as well as `edge-cloud-network`.
+- **Redis:** ZK sessions, token blacklist and rate limits are in `zk-redis`, not
+  the shared Redis. Inspect with `docker exec edge-zk-redis redis-cli`.
+

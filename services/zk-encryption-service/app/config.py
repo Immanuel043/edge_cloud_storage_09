@@ -6,7 +6,7 @@ Environment-based configuration for the ZK service.
 import os
 from typing import Optional
 from pydantic_settings import BaseSettings
-from pydantic import Field
+from pydantic import AliasChoices, Field
 
 
 class Settings(BaseSettings):
@@ -56,9 +56,13 @@ class Settings(BaseSettings):
     )
 
     # JWT Settings (own auth, separate from storage service)
+    # NOTE: pydantic-settings v2 ignores Field(env=...) and reads the env var
+    # named like the field. With env="ZK_SECRET_KEY" this field silently read
+    # the storage service's SECRET_KEY, so both services signed JWTs with the
+    # same key. validation_alias makes it read ZK_SECRET_KEY only.
     SECRET_KEY: str = Field(
         default="",
-        env="ZK_SECRET_KEY"
+        validation_alias=AliasChoices("ZK_SECRET_KEY"),
     )
     ALGORITHM: str = Field(default="HS256", env="ALGORITHM")
     ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(
@@ -82,9 +86,15 @@ class Settings(BaseSettings):
     RAZORPAY_CURRENCY: str = Field(default="INR", env="RAZORPAY_CURRENCY")
     
     # Stripe Integration (separate from storage service)
-    STRIPE_SECRET_KEY: str = Field(default="", env="ZK_STRIPE_SECRET_KEY")
-    STRIPE_PUBLISHABLE_KEY: str = Field(default="", env="ZK_STRIPE_PUBLISHABLE_KEY")
-    STRIPE_WEBHOOK_SECRET: str = Field(default="", env="ZK_STRIPE_WEBHOOK_SECRET")
+    STRIPE_SECRET_KEY: str = Field(
+        default="", validation_alias=AliasChoices("ZK_STRIPE_SECRET_KEY")
+    )
+    STRIPE_PUBLISHABLE_KEY: str = Field(
+        default="", validation_alias=AliasChoices("ZK_STRIPE_PUBLISHABLE_KEY")
+    )
+    STRIPE_WEBHOOK_SECRET: str = Field(
+        default="", validation_alias=AliasChoices("ZK_STRIPE_WEBHOOK_SECRET")
+    )
     STRIPE_ENABLED: bool = Field(default=True, env="STRIPE_ENABLED")
     
     # Payment URLs

@@ -4,6 +4,17 @@ x-logging: &default-logging
     max-size: "50m"
     max-file: "3"
 
+# ZK isolation. Storage-side services load the shared .env, which also holds
+# the ZK service's secrets. Those containers must not see them: a compromised
+# storage worker (e.g. file-analysis running OCR/ffmpeg on uploads) could
+# otherwise log into zk_db or mint ZK session tokens. Merged into each
+# env_file: .env service's environment; explicit values override env_file.
+x-zk-secrets-blanked: &zk-secrets-blanked
+  ZK_POSTGRES_PASSWORD: ""
+  ZK_DATABASE_URL: ""
+  ZK_REDIS_URL: ""
+  ZK_SECRET_KEY: ""
+
 services:
   # PostgreSQL Database
   postgres:
@@ -222,7 +233,9 @@ services:
       -c work_mem=8MB
       -c maintenance_work_mem=64MB
       -c effective_cache_size=512MB
-    # ports removed: ZK Postgres only accessible within Docker network
+    # No ports, and only on zk-internal: unreachable from storage-side containers.
+    networks:
+      - zk-internal
     volumes:
       - zk_postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -237,6 +250,39 @@ services:
           memory: 1G
         reservations:
           memory: 512M
+
+  # Dedicated Redis for the ZK service: sessions, token blacklist, rate limits
+  # and recovery/login lockouts. It used to share the main Redis (DB 1), where
+  # every storage container holds REDIS_PASSWORD and could read or clear that
+  # state. Only on zk-internal, which only ZK containers join, so it runs
+  # without a password. noeviction: evicting blacklist keys would revive
+  # logged-out tokens.
+  zk-redis:
+    image: redis:7-alpine
+    container_name: edge-zk-redis
+    logging: *default-logging
+    command: >
+      redis-server
+      --appendonly yes
+      --appendfsync everysec
+      --maxmemory 128mb
+      --maxmemory-policy noeviction
+    networks:
+      - zk-internal
+    volumes:
+      - zk_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 192M
+        reservations:
+          memory: 32M
 
   # Redis Cache & Session Store
   redis:
@@ -410,6 +456,8 @@ services:
       BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY}
       RETENTION_DAYS: "30"
       LABEL: zk-postgres
+    networks:
+      - zk-internal
     volumes:
       - zk_postgres_backups:/backups
       - ../scripts/pg-backup.sh:/scripts/pg-backup.sh:ro
@@ -645,6 +693,7 @@ services:
       # clamav:
       #   condition: service_healthy  # Disabled for ARM Mac compatibility
     environment:
+      <<: *zk-secrets-blanked
       # API-only: background timers run in storage-worker (see `combined_worker`)
       WORKER_MODE: api
       DB_HOST: postgres
@@ -800,6 +849,7 @@ services:
     entrypoint: []
     command: ["python", "-m", "app.workers.combined_worker"]
     environment:
+      <<: *zk-secrets-blanked
       WORKER_MODE: worker
       DATABASE_URL: ${DATABASE_URL}
       REDIS_URL: ${REDIS_URL}
@@ -849,21 +899,28 @@ services:
       dockerfile: services/zk-encryption-service/Dockerfile
     container_name: edge-zk-service
     logging: *default-logging
-    env_file:
-      - .env
+    # No env_file: the shared .env carries the storage service's secrets
+    # (POSTGRES_PASSWORD, DATABASE_URL, SECRET_KEY, ENCRYPTION_MASTER_KEY...).
+    # Everything the ZK service reads is listed explicitly below.
     depends_on:
       zk-postgres:
         condition: service_healthy
-      redis:
+      zk-redis:
         condition: service_healthy
-    environment:
+    # default: reached by nginx/Prometheus; zk-internal: its own DB and Redis.
+    networks:
+      - default
+      - zk-internal
+    environment: &zk-env
       # SEPARATE DATABASE from Storage Service
       ZK_DATABASE_URL: ${ZK_DATABASE_URL}
-      ZK_REDIS_URL: ${ZK_REDIS_URL}
+      # Dedicated ZK Redis (see zk-redis); .env's ZK_REDIS_URL is not used.
+      ZK_REDIS_URL: redis://zk-redis:6379/0
       # ZK-specific storage path - isolated from normal storage
       ZK_STORAGE_PATH: /app/storage/zk
-      # Separate secret key for ZK auth
-      ZK_SECRET_KEY: ${ZK_SECRET_KEY}
+      # Separate secret key for ZK auth. Must differ from SECRET_KEY: every
+      # storage-side container holds that one.
+      ZK_SECRET_KEY: ${ZK_SECRET_KEY:?ZK_SECRET_KEY must be set (and differ from SECRET_KEY)}
       ALGORITHM: HS256
       ACCESS_TOKEN_EXPIRE_MINUTES: 120
       # ZK-specific settings
@@ -904,6 +961,7 @@ services:
       MAILGUN_ENABLED: ${MAILGUN_ENABLED:-true}
       MAILGUN_API_KEY: ${MAILGUN_API_KEY:-}
       MAILGUN_DOMAIN: ${MAILGUN_DOMAIN:-}
+      MAILGUN_API_URL: ${MAILGUN_API_URL:-https://api.mailgun.net/v3}
       MAILGUN_FROM_EMAIL: ${MAILGUN_FROM_EMAIL:-noreply@yourdomain.com}
       MAILGUN_FROM_NAME: ${MAILGUN_FROM_NAME:-Edge Cloud ZK Storage}
 
@@ -963,6 +1021,7 @@ services:
       storage-service:
         condition: service_healthy
     environment:
+      <<: *zk-secrets-blanked
       DB_HOST: postgres
       DATABASE_URL: ${DATABASE_URL}
       REDIS_URL: ${REDIS_URL}
@@ -1001,30 +1060,19 @@ services:
       dockerfile: services/zk-encryption-service/Dockerfile
     container_name: edge-zk-billing-scheduler
     logging: *default-logging
-    env_file:
-      - .env
+    # Same isolation as zk-encryption-service: no shared .env.
     depends_on:
       zk-postgres:
         condition: service_healthy
-      redis:
+      zk-redis:
         condition: service_healthy
       zk-encryption-service:
         condition: service_healthy
-    environment:
-      # SEPARATE DATABASE from Storage Service
-      ZK_DATABASE_URL: ${ZK_DATABASE_URL}
-      ZK_REDIS_URL: ${ZK_REDIS_URL}
-      ZK_SECRET_KEY: ${ZK_SECRET_KEY}
-
-      # Mailgun Configuration (for sending notification emails)
-      MAILGUN_ENABLED: ${MAILGUN_ENABLED:-true}
-      MAILGUN_API_KEY: ${MAILGUN_API_KEY:-}
-      MAILGUN_DOMAIN: ${MAILGUN_DOMAIN:-}
-      MAILGUN_FROM_EMAIL: ${MAILGUN_FROM_EMAIL:-noreply@yourdomain.com}
-      MAILGUN_FROM_NAME: ${MAILGUN_FROM_NAME:-Edge Cloud ZK Storage}
-
-      # Logging
-      LOG_LEVEL: INFO
+    networks:
+      - default
+      - zk-internal
+    # Same settings as zk-encryption-service (it loads the same app.config).
+    environment: *zk-env
     entrypoint: ["python", "-m", "app.scheduler"]
     healthcheck:
       test: ["CMD-SHELL", "pgrep -f 'python -m app.scheduler' || exit 1"]
@@ -1103,6 +1151,7 @@ services:
         reservations:
           memory: 256M
     environment:
+      <<: *zk-secrets-blanked
       DATABASE_URL: ${DATABASE_URL}
       REDIS_URL: ${REDIS_URL}
       KAFKA_BROKERS: kafka:9092
@@ -1145,6 +1194,7 @@ services:
         reservations:
           memory: 512M
     environment:
+      <<: *zk-secrets-blanked
       DATABASE_URL: ${DATABASE_URL}
       REDIS_URL: ${REDIS_URL}
       KAFKA_BROKERS: kafka:9092
@@ -1192,6 +1242,7 @@ services:
     entrypoint: []
     command: ["python", "-m", "app.workers.es_indexing_worker"]
     environment:
+      <<: *zk-secrets-blanked
       DATABASE_URL: ${DATABASE_URL}
       REDIS_URL: ${REDIS_URL}
       KAFKA_BROKERS: kafka:9092
@@ -1241,6 +1292,7 @@ services:
         reservations:
           memory: 1G
     environment:
+      <<: *zk-secrets-blanked
       DATABASE_URL: ${DATABASE_URL}
       REDIS_URL: ${REDIS_URL}
       KAFKA_BROKERS: kafka:9092
@@ -1288,6 +1340,7 @@ services:
         reservations:
           memory: 2G
     environment:
+      <<: *zk-secrets-blanked
       DATABASE_URL: ${DATABASE_URL}
       REDIS_URL: ${REDIS_URL}
       KAFKA_BROKERS: kafka:9092
@@ -1399,6 +1452,8 @@ volumes:
     driver: local
   zk_postgres_data:
     driver: local
+  zk_redis_data:
+    driver: local
   redis_data:
     driver: local
   elasticsearch_data:
@@ -1443,3 +1498,11 @@ networks:
   default:
     name: edge-cloud-network
     driver: bridge
+  # ZK state stores (zk-postgres, zk-redis, zk-postgres-backup) live only here.
+  # Only zk-encryption-service and zk-billing-scheduler also join it, so
+  # storage-side containers cannot even open a connection to them. `internal`
+  # also cuts these containers off from the internet.
+  zk-internal:
+    name: edge-zk-internal
+    driver: bridge
+    internal: true
